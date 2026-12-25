@@ -245,15 +245,19 @@ module mac_q800_mmu #(
             end else begin
                 // $F0_0000 - $FF_FFFF: Quadra 800 Motherboard I/O + $FF_xxxx PanoMac control
                 if (a24[19:16] == 4'hF) begin
-                    if (a24[15] == 1'b0) begin
-                        sel_board_ctrl = 1'b1;
-                    end else if (rd_active) begin
+                    if (a24[15] == 1'b1) begin
                         sel_ddr2       = 1'b1;
                         ddr2_addr      = 27'h520_0000 + {rd_page, a24[14:0]};
                         ddr2_cacheable = 1'b0;
                         ddr2_is_wp     = 1'b0;
                     end else begin
-                        sel_openbus = 1'b1;
+                        case (a24[14:12])
+                            3'h0:    sel_sys_ctrl   = 1'b1;
+                            3'h1:    sel_gpio_uart  = 1'b1;
+                            3'h2:    sel_spi        = 1'b1;
+                            3'h3:    sel_clk_i2c    = 1'b1;
+                            default: sel_board_ctrl = 1'b1;
+                        endcase
                     end
                 end else begin
                     case (a24[16:12])
@@ -302,16 +306,20 @@ module mac_q800_mmu #(
             end else if (cpu_addr[27:24] == 4'h8) begin
                 sel_openbus = 1'b1; // $5800_xxxx diagnostic mirror (no BERR)
             end else if (cpu_addr[19:16] == 4'hF) begin
-                // $50FF_xxxx PanoMac board control & legacy 32 KB ROMDisk window
-                if (cpu_addr[15] == 1'b0) begin
-                    sel_board_ctrl = 1'b1;
-                end else if (rd_active) begin
+                // $50FF_xxxx PanoMac board control & 32 KB paged RAMDisk window
+                if (cpu_addr[15] == 1'b1) begin
                     sel_ddr2       = 1'b1;
                     ddr2_addr      = 27'h520_0000 + {rd_page, cpu_addr[14:0]};
                     ddr2_cacheable = 1'b0;
                     ddr2_is_wp     = 1'b0;
                 end else begin
-                    sel_openbus = 1'b1;
+                    case (cpu_addr[14:12])
+                        3'h0:    sel_sys_ctrl   = 1'b1;
+                        3'h1:    sel_gpio_uart  = 1'b1;
+                        3'h2:    sel_spi        = 1'b1;
+                        3'h3:    sel_clk_i2c    = 1'b1;
+                        default: sel_board_ctrl = 1'b1;
+                    endcase
                 end
             end else begin
                 // Mirror $500x_xxxx / $50Fx_xxxx across $50xx_xxxx by decoding addr[16:12]

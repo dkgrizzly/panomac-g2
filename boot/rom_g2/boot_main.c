@@ -14,6 +14,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 
 #define SYS_CTRL      (*(volatile uint32_t *)0xF0010000U)
 #define SYS_SCRATCH   (*(volatile uint32_t *)0xF001000CU)
+#define SYS_ROMDISK   (*(volatile uint32_t *)0xF0010020U)
 
 #define UART_DATA     (*(volatile uint32_t *)0xF0011010U)
 #define UART_STAT     (*(volatile uint32_t *)0xF0011014U)
@@ -29,6 +30,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_CACHE_EN  (1U << 4)
 #define SYS_FLUSH     (1U << 5)
 #define SYS_SLOTC_EN  (1U << 13)
+#define SYS_SLOTE_EN  (1U << 15)
 #define SYS_TAP_SHIFT 8U
 #define SYS_TAP_MASK  (7U << 8)
 #define SYS_DDR2_RDY  (1U << 16)
@@ -42,7 +44,11 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define PMRM_MAGIC     0x504D524DU
 #define PMDR_MAGIC     0x504D4452U
 #define PMDR_EXT_SLOTC 0x504D4331U
+#define PMRD_MAGIC     0x504D5244U
 #define FLASH_DECL_OFF 0x001B0000U
+#define FLASH_RD_OFF   0x00200000U
+#define MAX_RD_BYTES   (46U * 1024U * 1024U)
+#define SYS_RD_FLASH   (1U << 30)
 #define WLSC_MAGIC     0x574C5343U
 #define MAX_ROM_BYTES  0x00100000U
 #define RAM_TOP_WLSC  ((volatile uint32_t *)0x03FFFF80U)
@@ -226,28 +232,55 @@ void boot_main(void)
         return;
     }
 
-    /* Unpack optional Slot $C Decl ROM container at 0x1B0000 (while rom_wp == 0) */
+    /* Unpack optional Slot $E (.PanoUSB) and Slot $C (.PanoQD) Decl ROMs at 0x1B0000 (rom_wp == 0) */
     {
         uint32_t pmdr[8];
         spi_read(FLASH_DECL_OFF, (uint8_t *)pmdr, 32U);
-        if (pmdr[0] == PMDR_MAGIC && pmdr[7] == PMDR_EXT_SLOTC) {
-            uint32_t sc_hdr[3];
-            uint32_t sc_off = FLASH_DECL_OFF + 32U + ((pmdr[2] + 3U) & ~3U) + ((pmdr[5] + 3U) & ~3U);
-            spi_read(sc_off, (uint8_t *)sc_hdr, 12U);
-            if (sc_hdr[0] > 0U && sc_hdr[0] <= 65536U && (sc_hdr[0] & 3U) == 0U &&
-                sc_hdr[1] > 0U && sc_hdr[1] <= 65536U) {
-                uint8_t *dst = (uint8_t *)(uintptr_t)(0xFD000000U - sc_hdr[0]);
+        if (pmdr[0] == PMDR_MAGIC) {
+            if (pmdr[1] > 0U && pmdr[1] <= 65536U && (pmdr[1] & 3U) == 0U &&
+                pmdr[2] > 0U && pmdr[2] <= 65536U) {
+                uint8_t *dst = (uint8_t *)(uintptr_t)(0xFF000000U - pmdr[1]);
                 uint32_t asum_unused = 0U;
-                SYS_CTRL |= SYS_SLOTC_EN;
-                spi_read(sc_off + 12U, SPI_STAGING, sc_hdr[1]);
-                if (lz4_decompress_block(SPI_STAGING, sc_hdr[1], dst, sc_hdr[0]) == (int)sc_hdr[0] &&
-                    verify_and_sum_rom(dst, sc_hdr[0], &asum_unused) == sc_hdr[2]) {
-                    uart_puts("[G2BOOT] SLOTC OK\r\n");
+                SYS_CTRL |= SYS_SLOTE_EN;
+                spi_read(FLASH_DECL_OFF + 32U, SPI_STAGING, pmdr[2]);
+                if (lz4_decompress_block(SPI_STAGING, pmdr[2], dst, pmdr[1]) == (int)pmdr[1] &&
+                    verify_and_sum_rom(dst, pmdr[1], &asum_unused) == pmdr[3]) {
+                    uart_puts("[G2BOOT] SLOTE OK\r\n");
                 } else {
-                    SYS_CTRL &= ~SYS_SLOTC_EN;
-                    uart_puts("[G2BOOT] SLOTC ERR\r\n");
+                    SYS_CTRL &= ~SYS_SLOTE_EN;
+                    uart_puts("[G2BOOT] SLOTE ERR\r\n");
                 }
             }
+            if (pmdr[7] == PMDR_EXT_SLOTC) {
+                uint32_t sc_hdr[3];
+                uint32_t sc_off = FLASH_DECL_OFF + 32U + ((pmdr[2] + 3U) & ~3U) + ((pmdr[5] + 3U) & ~3U);
+                spi_read(sc_off, (uint8_t *)sc_hdr, 12U);
+                if (sc_hdr[0] > 0U && sc_hdr[0] <= 65536U && (sc_hdr[0] & 3U) == 0U &&
+                    sc_hdr[1] > 0U && sc_hdr[1] <= 65536U) {
+                    uint8_t *dst = (uint8_t *)(uintptr_t)(0xFD000000U - sc_hdr[0]);
+                    uint32_t asum_unused = 0U;
+                    SYS_CTRL |= SYS_SLOTC_EN;
+                    spi_read(sc_off + 12U, SPI_STAGING, sc_hdr[1]);
+                    if (lz4_decompress_block(SPI_STAGING, sc_hdr[1], dst, sc_hdr[0]) == (int)sc_hdr[0] &&
+                        verify_and_sum_rom(dst, sc_hdr[0], &asum_unused) == sc_hdr[2]) {
+                        uart_puts("[G2BOOT] SLOTC OK\r\n");
+                    } else {
+                        SYS_CTRL &= ~SYS_SLOTC_EN;
+                        uart_puts("[G2BOOT] SLOTC ERR\r\n");
+                    }
+                }
+            }
+        }
+    }
+
+    /* Probe optional PMRD ROMDisk header at 0x200000 for deferred 'R' boot */
+    {
+        uint32_t rdh[4];
+        spi_read(FLASH_RD_OFF, (uint8_t *)rdh, 16U);
+        if (rdh[0] == PMRD_MAGIC && rdh[1] > 0U && (rdh[1] & 511U) == 0U &&
+            rdh[1] <= MAX_RD_BYTES && rdh[2] > 0U) {
+            SYS_ROMDISK = (rdh[1] >> 9) | SYS_RD_FLASH;
+            uart_puts("[G2BOOT] PMRD OK\r\n");
         }
     }
 
@@ -271,15 +304,15 @@ void boot_main(void)
     ctrl |= SYS_ROM_WP | SYS_CACHE_EN;
     SYS_CTRL = ctrl;
 
-    /* Write WarmStart magic at $0CFC now that boot_overlay is cleared, then jump. */
+    /* Jump to Quadra 800 ROM reset entry. Leave 0x0CFC clear so the startup chime plays;
+     * RAM_TOP_WLSC at 0x03FFFF80 already skips the 64 MB RAM march test. */
     uint32_t entry = 0x40800000U | (MAC_ROM_HDR[1] & 0x000FFFFFU);
     uart_puts("[G2BOOT] JMP 4080002A\r\n");
     __asm__ volatile(
-        "move.l %1, 0x0CFC.w\n\t"
         "move.l %0, %%a0\n\t"
         "jmp (%%a0)"
         :
-        : "r"(entry), "d"(WLSC_MAGIC)
+        : "r"(entry)
         : "a0", "memory"
     );
 }

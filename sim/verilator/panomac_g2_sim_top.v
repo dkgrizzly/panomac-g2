@@ -12,6 +12,7 @@ module panomac_g2_sim_top #(
     input  wire                  rst_n,
     input  wire                  pix_clk,
     input  wire                  pix_clk_90,
+    input  wire                  ulpi_clk,
 
     input  wire                  ddr2_init_done,
     output wire [2:0]            ddr2_rd_tap,
@@ -46,10 +47,29 @@ module panomac_g2_sim_top #(
     output wire                  spi_mosi,
     input  wire                  spi_miso,
 
+    input  wire                  audio_mclk_in,
+    output wire                  mclk_sel_44k1,
+    inout  wire                  audio_scl,
+    inout  wire                  audio_sda,
     output wire                  audio_bclk,
     output wire                  audio_daclrc,
     output wire                  audio_dacdat,
     output wire                  audio_adclrc,
+
+    input  wire                  ulpi_dir,
+    input  wire                  ulpi_nxt,
+    output wire                  ulpi_stp,
+    inout  wire [7:0]            ulpi_data,
+    output wire                  ulpi_rst_n,
+`ifdef VERILATOR
+    input  wire [7:0]            sim_ulpi_data_i,
+    output wire [7:0]            sim_ulpi_data_o,
+    output wire                  sim_ulpi_data_oe,
+    input  wire                  sim_audio_scl_i,
+    output wire                  sim_audio_scl_oe_n,
+    input  wire                  sim_audio_sda_i,
+    output wire                  sim_audio_sda_oe_n,
+`endif
 
     output wire                  dvi0_hsync,
     output wire                  dvi0_vsync,
@@ -89,7 +109,11 @@ module panomac_g2_sim_top #(
     output wire                  dbg_vid_hsync,
     output wire                  dbg_vid_vsync,
     output wire                  dbg_vid_de,
-    output wire [2:0]            dbg_dafb_depth
+    output wire [2:0]            dbg_dafb_depth,
+    output wire signed [15:0]    dbg_asc_pcm_l,
+    output wire signed [15:0]    dbg_asc_pcm_r,
+    output wire                  dbg_asc_sample_tick,
+    output wire                  dbg_usb_dma_busy
 );
 
     panomac_g2_soc #(
@@ -136,10 +160,29 @@ module panomac_g2_sim_top #(
         .spi_clk           (spi_clk),
         .spi_mosi          (spi_mosi),
         .spi_miso          (spi_miso),
+        .audio_mclk_in     (audio_mclk_in),
+        .mclk_sel_44k1     (mclk_sel_44k1),
+        .audio_scl         (audio_scl),
+        .audio_sda         (audio_sda),
         .audio_bclk        (audio_bclk),
         .audio_daclrc      (audio_daclrc),
         .audio_dacdat      (audio_dacdat),
         .audio_adclrc      (audio_adclrc),
+        .ulpi_clk          (ulpi_clk),
+        .ulpi_dir          (ulpi_dir),
+        .ulpi_nxt          (ulpi_nxt),
+        .ulpi_stp          (ulpi_stp),
+        .ulpi_data         (ulpi_data),
+        .ulpi_rst_n        (ulpi_rst_n),
+`ifdef VERILATOR
+        .sim_ulpi_data_i    (sim_ulpi_data_i),
+        .sim_ulpi_data_o    (sim_ulpi_data_o),
+        .sim_ulpi_data_oe   (sim_ulpi_data_oe),
+        .sim_audio_scl_i    (sim_audio_scl_i),
+        .sim_audio_scl_oe_n (sim_audio_scl_oe_n),
+        .sim_audio_sda_i    (sim_audio_sda_i),
+        .sim_audio_sda_oe_n (sim_audio_sda_oe_n),
+`endif
         .dvi0_hsync        (dvi0_hsync),
         .dvi0_vsync        (dvi0_vsync),
         .dvi0_de           (dvi0_de),
@@ -176,7 +219,11 @@ module panomac_g2_sim_top #(
         .dbg_vid_hsync     (dbg_vid_hsync),
         .dbg_vid_vsync     (dbg_vid_vsync),
         .dbg_vid_de        (dbg_vid_de),
-        .dbg_dafb_depth    (dbg_dafb_depth)
+        .dbg_dafb_depth    (dbg_dafb_depth),
+        .dbg_asc_pcm_l     (dbg_asc_pcm_l),
+        .dbg_asc_pcm_r     (dbg_asc_pcm_r),
+        .dbg_asc_sample_tick (dbg_asc_sample_tick),
+        .dbg_usb_dma_busy  (dbg_usb_dma_busy)
     );
 
 endmodule

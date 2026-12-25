@@ -8,7 +8,8 @@
 
 module mac_asc #(
     parameter integer CPU_CLK_MHZ   = 25,
-    parameter integer SIM_FAST_TICK = 0
+    parameter integer SIM_FAST_TICK = 0,
+    parameter integer EASC_MODE     = 0
 ) (
     input  wire        clk_25,
     input  wire        rst_n_25,
@@ -80,6 +81,13 @@ module mac_asc #(
     reg [7:0]  asc_vol       = 8'd0;
     reg [1:0]  asc_clkrate   = 2'd0; // 0/1=22254.5 Hz, 2=22050 Hz, 3=44100 Hz
     reg [7:0]  asc_test      = 8'd0;
+    reg [7:0]  easc_ctrl_80a = 8'd0;
+    reg [7:0]  easc_ext [0:63];
+    integer ei;
+    initial begin
+        for (ei = 0; ei < 64; ei = ei + 1)
+            easc_ext[ei] = 8'd0;
+    end
 
     reg [31:0] wt_phase [0:3];
     reg [31:0] wt_incr  [0:3];
@@ -169,7 +177,7 @@ module mac_asc #(
                 endcase
             end else begin
                 case (lo)
-                    8'h00:   read_reg = 8'h00; // ASC version 0
+                    8'h00:   read_reg = (EASC_MODE != 0) ? 8'hB0 : 8'h00; // EASC 0xB0 / ASC 0x00
                     8'h01:   read_reg = {6'd0, asc_mode};
                     8'h02:   read_reg = {1'b0, asc_ctrl};
                     8'h03:   read_reg = asc_fifo_mode;
@@ -177,6 +185,7 @@ module mac_asc #(
                     8'h05:   read_reg = asc_wavectrl;
                     8'h06:   read_reg = asc_vol;
                     8'h07:   read_reg = {6'd0, asc_clkrate};
+                    8'h0A:   read_reg = (EASC_MODE != 0) ? easc_ctrl_80a : 8'h00;
                     8'h0F:   read_reg = asc_test;
                     default: read_reg = 8'h00;
                 endcase
@@ -242,7 +251,9 @@ module mac_asc #(
 
     wire [11:0] even_lo     = {addr[11:1], 1'b0};
     wire [11:0] odd_lo      = {addr[11:1], 1'b1};
-    wire        cpu_reg_go  = req_valid && !req_ack && (cpu_st == CPU_IDLE) && addr[11];
+    wire        is_asc_reg  = (EASC_MODE != 0) ? (addr[11:8] == 4'h8) : addr[11];
+    wire        is_easc_ext = (EASC_MODE != 0) && (addr[11:8] == 4'hF) && (addr[7:6] == 2'b00);
+    wire        cpu_reg_go  = req_valid && !req_ack && (cpu_st == CPU_IDLE) && is_asc_reg;
     wire        fifo_clr_wr = cpu_reg_go && req_write &&
                               ((we_hi && even_lo[7:0] == 8'h03 && wdata[15]) ||
                                (we_lo && odd_lo[7:0]  == 8'h03 && wdata[7]));
@@ -343,6 +354,7 @@ module mac_asc #(
                     8'h05: asc_wavectrl  <= val;
                     8'h06: asc_vol       <= val;
                     8'h07: asc_clkrate   <= val[1:0];
+                    8'h0A: if (EASC_MODE != 0) easc_ctrl_80a <= val;
                     8'h0F: asc_test      <= val;
                     default: ;
                 endcase
@@ -368,6 +380,9 @@ module mac_asc #(
             asc_vol       <= 8'd0;
             asc_clkrate   <= 2'd0;
             asc_test      <= 8'd0;
+            easc_ctrl_80a <= 8'd0;
+            for (vi = 0; vi < 64; vi = vi + 1)
+                easc_ext[vi] <= 8'd0;
             for (vi = 0; vi < 4; vi = vi + 1) begin
                 wt_phase[vi] <= 32'd0;
                 wt_incr[vi]  <= 32'd0;
@@ -505,12 +520,20 @@ module mac_asc #(
 
                 PB_FIFO_B: begin
                     begin : fifo_emit
-                        reg [7:0] u_l, u_r;
+                        reg [7:0] u_l, u_r, eff_vol_l, eff_vol_r;
+                        reg       eff_stereo;
                         reg signed [15:0] s_l, s_r;
+                        eff_stereo = asc_ctrl[1] || ((EASC_MODE != 0) && (easc_ctrl_80a[1] || (easc_ext[6'h27] != 8'd0)));
+                        eff_vol_l  = ((EASC_MODE != 0) && (easc_ext[6'h06] != 8'd0))
+                                     ? {easc_ext[6'h06][6:0], 1'b0} : asc_vol;
+                        eff_vol_r  = ((EASC_MODE != 0) && (easc_ext[6'h27] != 8'd0))
+                                     ? {easc_ext[6'h27][6:0], 1'b0} :
+                                     ((EASC_MODE != 0) && (easc_ext[6'h07] != 8'd0))
+                                     ? {easc_ext[6'h07][6:0], 1'b0} : eff_vol_l;
                         u_l = pb_ch_a;
-                        u_r = asc_ctrl[1] ? (pb_had_b ? bram_rdata_b : 8'h80) : pb_ch_a;
-                        s_l = scale_pcm({~u_l[7], u_l[6:0], 8'h00}, asc_vol);
-                        s_r = scale_pcm({~u_r[7], u_r[6:0], 8'h00}, asc_vol);
+                        u_r = eff_stereo ? (pb_had_b ? bram_rdata_b : 8'h80) : pb_ch_a;
+                        s_l = scale_pcm({~u_l[7], u_l[6:0], 8'h00}, eff_vol_l);
+                        s_r = scale_pcm({~u_r[7], u_r[6:0], 8'h00}, eff_vol_r);
                         cdc_pcm_l  <= s_l;
                         cdc_pcm_r  <= s_r;
                         dbg_pcm_l  <= s_l;
@@ -541,15 +564,22 @@ module mac_asc #(
                 PB_WT_DONE: begin
                     begin : wt_emit
                         reg [9:0] sum_u10;
-                        reg [7:0] u8;
-                        reg signed [15:0] s16;
+                        reg [7:0] u8, eff_vol_l, eff_vol_r;
+                        reg signed [15:0] s_l, s_r;
+                        eff_vol_l = ((EASC_MODE != 0) && (easc_ext[6'h06] != 8'd0))
+                                    ? {easc_ext[6'h06][6:0], 1'b0} : asc_vol;
+                        eff_vol_r = ((EASC_MODE != 0) && (easc_ext[6'h27] != 8'd0))
+                                    ? {easc_ext[6'h27][6:0], 1'b0} :
+                                    ((EASC_MODE != 0) && (easc_ext[6'h07] != 8'd0))
+                                    ? {easc_ext[6'h07][6:0], 1'b0} : eff_vol_l;
                         sum_u10    = wt_acc + {2'd0, bram_rdata_b};
                         u8         = (sum_u10[9:8] != 2'd0) ? 8'hFF : sum_u10[7:0];
-                        s16        = scale_pcm({~u8[7], u8[6:0], 8'h00}, asc_vol);
-                        cdc_pcm_l  <= s16;
-                        cdc_pcm_r  <= s16;
-                        dbg_pcm_l  <= s16;
-                        dbg_pcm_r  <= s16;
+                        s_l        = scale_pcm({~u8[7], u8[6:0], 8'h00}, eff_vol_l);
+                        s_r        = scale_pcm({~u8[7], u8[6:0], 8'h00}, eff_vol_r);
+                        cdc_pcm_l  <= s_l;
+                        cdc_pcm_r  <= s_r;
+                        dbg_pcm_l  <= s_l;
+                        dbg_pcm_r  <= s_r;
                         cdc_tgl_25 <= ~cdc_tgl_25;
                         pb_st      <= PB_IDLE;
                     end
@@ -562,13 +592,23 @@ module mac_asc #(
             case (cpu_st)
                 CPU_IDLE: begin
                     if (req_valid && !req_ack) begin
-                        if (addr[11]) begin
+                        if (is_easc_ext) begin
+                            req_ack <= 1'b1;
+                            rdata   <= {easc_ext[even_lo[5:0]], easc_ext[odd_lo[5:0]]};
+                            if (req_write) begin
+                                if (we_hi) easc_ext[even_lo[5:0]] <= wdata[15:8];
+                                if (we_lo) easc_ext[odd_lo[5:0]]  <= wdata[7:0];
+                            end
+                        end else if (is_asc_reg) begin
                             req_ack <= 1'b1;
                             rdata   <= {read_reg(even_lo[7:0]), read_reg(odd_lo[7:0])};
                             if (req_write) begin
                                 if (we_hi) write_reg(even_lo[7:0], wdata[15:8]);
                                 if (we_lo) write_reg(odd_lo[7:0],  wdata[7:0]);
                             end
+                        end else if (addr[11]) begin
+                            req_ack <= 1'b1;
+                            rdata   <= 16'h0000;
                         end else if (asc_mode == 2'd1) begin
                             if (!req_write) begin
                                 rdata   <= 16'h0000;

@@ -6,11 +6,16 @@
 
 #include "usb9_state.h"
 
+#ifdef PANOMAC_G2
+#define SYS_RD_BLKS_MASK    0x000FFFFFu
+#define SYS_RD_MAX_BLOCKS   94208u /* 46 MB */
+#else
 #define SYS_RD_BLKS_MASK    0x0000FFFFu
+#define SYS_RD_MAX_BLOCKS   8192u  /* 4 MB */
+#endif
 #define SYS_RD_FLAG_LOADED  (1u << 29)
 #define SYS_RD_FLAG_FLASH   (1u << 30)
 #define SYS_RD_FLAG_ACTIVE  (1u << 31)
-#define SYS_RD_MAX_BLOCKS   8192u
 
 #define PANOMAC_CS_RD_INFO   0x5010u
 #define PANOMAC_CS_RD_ENABLE 0x5011u

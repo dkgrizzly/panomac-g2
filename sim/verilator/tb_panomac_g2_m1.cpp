@@ -180,6 +180,13 @@ int main(int argc, char **argv) {
     top.button = 0;
     top.uart_rxd = 1;
     top.spi_miso = 1;
+    top.ulpi_clk = 0;
+    top.ulpi_dir = 0;
+    top.ulpi_nxt = 0;
+    top.sim_ulpi_data_i = 0;
+    top.audio_mclk_in = 0;
+    top.sim_audio_scl_i = 1;
+    top.sim_audio_sda_i = 1;
     top.eval();
 
     bool seen_boot_done = false;

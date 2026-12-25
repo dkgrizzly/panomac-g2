@@ -127,6 +127,9 @@ void usb9_fcache_probe(usb9_state_t *st)
         return;
     usb9_fcache_invalidate(st, 0u);
     st->fcache.hw_ok = 0u;
+#ifdef PANOMAC_G2
+    return;
+#endif
 
     fcache_set_page(st, 0u);
     if (fcache_get_page(st) != 0u)

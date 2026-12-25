@@ -363,6 +363,7 @@ void             usb_uart_dec(uint32_t v);
 #define usb_uart_dec(v)    ((void)0)
 #endif
 int              usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
+int              usb9_romdisk_rw_slot(uint8_t slot, uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write);
 void             usb9_poll_mouse_now(usb9_state_t *st);
 uint8_t          usb9_spi_xfer8(uint8_t v);
 uint32_t         usb9_spi_xfer32(uint32_t v);

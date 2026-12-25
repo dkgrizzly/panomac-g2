@@ -55,7 +55,7 @@ PANOMAC_M1_VERILOG := \
         test-ddr2-unit test-l1-cache-unit test-m0-unit \
         boot-g2 test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator test-m1-g2 \
         test-dafb-unit test-blitter-g2-unit test-m2-g2-unit test-m2-g2-verilator test-m2-g2 \
-        tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl \
+        tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl slotE-decl \
         test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
         panomac-m1-xst-check panomac-m2-xst-check panomac-m3-xst-check panomac-m3-par-check \
@@ -336,6 +336,52 @@ $(BUILD_DIR)/slot9_decl.bin: $(BUILD_DIR)/slot9_primary.bin $(BUILD_DIR)/slot9_s
 		-o $@
 
 slot9-decl: $(BUILD_DIR)/slot9_decl.bin
+
+$(BUILD_DIR)/slotE_primary.bin: $(BUILD_DIR) fw/slot9_usb/slotE_primary.S
+	$(M68K_AS) -m68020 fw/slot9_usb/slotE_primary.S -o $(BUILD_DIR)/slotE_primary.o
+	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotE_primary.o $@
+
+SLOTE_DRVR_OBJS := \
+	$(BUILD_DIR)/slotE_drvr_s.o \
+	$(BUILD_DIR)/slotE_usb_ulpi.o \
+	$(BUILD_DIR)/slotE_usb_hid.o \
+	$(BUILD_DIR)/slotE_usb_msc.o \
+	$(BUILD_DIR)/slotE_usb_scsi_shim.o \
+	$(BUILD_DIR)/slotE_usb_floppy_cache.o \
+	$(BUILD_DIR)/slotE_usb_ramdisk.o \
+	$(BUILD_DIR)/slotE_usb_uart_kvm.o \
+	$(BUILD_DIR)/slotE_usb_mac_shim.o
+
+SLOTE_DRVR_CFLAGS := $(SLOT9_DRVR_CFLAGS) -DPANOMAC_G2=1
+
+$(BUILD_DIR)/slotE_drvr_s.o: fw/slot9_usb/slot9_drvr.S | $(BUILD_DIR)
+	$(M68K_CC) $(SLOTE_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotE_usb_ramdisk.o: $(BUILD_DIR)/panoram_disk_icon.h
+
+$(BUILD_DIR)/slotE_usb_%.o: fw/slot9_usb/usb_%.c fw/common/panomac_dbg.h fw/slot9_usb/usb9_state.h fw/slot9_usb/usb_hid.h fw/slot9_usb/usb_msc.h fw/slot9_usb/usb_floppy_cache.h fw/slot9_usb/usb_ramdisk.h | $(BUILD_DIR)
+	$(M68K_CC) $(SLOTE_DRVR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/slotE_drvr.elf: $(SLOTE_DRVR_OBJS) fw/slot9_usb/slot9_drvr.ld
+	$(M68K_CC) -m68020 -nostdlib -Wl,-T,fw/slot9_usb/slot9_drvr.ld -Wl,--gc-sections $(SLOTE_DRVR_OBJS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/slotE_drvr.bin: $(BUILD_DIR)/slotE_drvr.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/slotE_decl.bin: $(BUILD_DIR)/slotE_primary.bin $(BUILD_DIR)/slot9_secondary.bin $(BUILD_DIR)/slotE_drvr.bin $(BUILD_DIR)/slot9_bootrec.bin tools/mk_decl_rom.py
+	$(PYTHON) tools/mk_decl_rom.py \
+		--board-name "PanoLogic G2 ULPI USB Host" \
+		--board-id 0xE100 \
+		--part PANO-G2-USB \
+		--func-name PanoUSB \
+		--primary $(BUILD_DIR)/slotE_primary.bin \
+		--secondary $(BUILD_DIR)/slot9_secondary.bin \
+		--driver $(BUILD_DIR)/slotE_drvr.bin \
+		--bootrec $(BUILD_DIR)/slot9_bootrec.bin \
+		-o $@
+
+slotE-decl: $(BUILD_DIR)/slotE_decl.bin
 
 $(BUILD_DIR)/mac_iici_flash_m4.bin: $(BUILD_DIR) $(MAC_ROM) $(BUILD_DIR)/slot9_decl.bin tools/mk_sim_flash.py
 	$(PYTHON) tools/check_rom.py $(MAC_ROM)
@@ -916,6 +962,9 @@ PANOMAC_G2_M1_VERILOG := \
 	rtl/video/dvi_ch7301_tx.v \
 	rtl/video/mac_blitter.v \
 	rtl/audio/mac_asc.v \
+	rtl/audio/idt_i2c_ctrl.v \
+	rtl/usb/dp_bram_256x32_cdc.v \
+	rtl/usb/ulpi_usb_host.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
 	rtl/mem/spi_master.v
@@ -994,6 +1043,36 @@ test-m2-g2-verilator: boot-g2 slotC-decl $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR
 	$(BUILD_DIR)/obj_g2_m2/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m2.bin $(BUILD_DIR)/m2_g2_640x480.ppm
 
 test-m2-g2: test-m2-g2-unit test-m2-g2-verilator
+
+test-ulpi-dma-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_ulpi_usb_dma.vvp \
+		rtl/usb/dp_bram_256x32_cdc.v rtl/usb/ulpi_usb_host.v sim/models/ulpi_hs_hub_model.v sim/tb/tb_ulpi_usb_dma.v
+	$(VVP) $(BUILD_DIR)/tb_ulpi_usb_dma.vvp
+
+test-easc-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_easc.vvp \
+		rtl/audio/mac_asc.v sim/tb/tb_mac_easc.v
+	$(VVP) $(BUILD_DIR)/tb_mac_easc.vvp
+
+test-m3-g2-unit: test-ulpi-dma-unit test-easc-unit test-m7-unit
+
+$(BUILD_DIR)/q800_sim_flash_m3.bin: $(QUADRA_ROM) $(BUILD_DIR)/slotE_decl.bin $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash_g2.py | $(BUILD_DIR)
+	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
+	$(PYTHON) tools/mk_sim_flash_g2.py $(QUADRA_ROM) --slotE $(BUILD_DIR)/slotE_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
+
+test-m3-g2-verilator: boot-g2 slotE-decl slotC-decl $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m3.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/ulpi_usb_model.h sim/verilator/tb_panomac_g2_m3.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m3
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m3 \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m3.cpp
+	$(BUILD_DIR)/obj_g2_m3/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m3.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m3_g2_640x480.ppm
+
+test-m3-g2: test-m3-g2-unit test-m3-g2-verilator
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

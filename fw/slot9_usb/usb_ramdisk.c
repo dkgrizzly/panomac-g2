@@ -20,9 +20,14 @@ static int lz4_stream_decode(uint32_t src_len, uint32_t max_dst_len,
 #include "usb_hid.h"
 #include "panoram_disk_icon.h"
 
+#ifdef PANOMAC_G2
+#define FLASH_RD_OFF_4MB   0x00200000u
+#define MAX_RD_LZ4_BYTES   0x00600000u
+#else
 #define FLASH_RD_OFF_4MB   0x00130000u
-#define PMRD_MAGIC         0x504D5244u
 #define MAX_RD_LZ4_BYTES   0x002C0000u
+#endif
+#define PMRD_MAGIC         0x504D5244u
 #define SYS_PWR_WARM_BIT   (1u << 16)
 
 #define SYS_ROMDISK_REG    (*(volatile uint32_t *)(usb9_sys_base() + 0x0020u))
@@ -384,7 +389,7 @@ void usb9_ramdisk_cold_init(void)
 uint8_t usb9_ramdisk_has_hfs(usb9_state_t *st)
 {
     uint8_t *sec = st->sec_buf;
-    if (usb9_romdisk_rw(2u, 1u, sec, 0u) != 0)
+    if (usb9_romdisk_rw_slot(st->slot, 2u, 1u, sec, 0u) != 0)
         return 0u;
     return (*(uint16_t *)sec == 0x4244u) ? 1u : 0u;
 }
@@ -583,6 +588,15 @@ static int fb_get_geom(fb_geom_t *g)
     uint32_t scrn = MAC_SCRN_BASE;
     if (scrn == 0u || scrn == 0xFFFFFFFFu)
         return 0;
+#ifdef PANOMAC_G2
+    uint8_t sense = (uint8_t)(vid & 7u);
+    g->w = (sense == 1u) ? 512u : ((sense == 2u) ? 800u : ((sense == 3u) ? 1024u : 640u));
+    g->h = (sense == 1u) ? 384u : ((sense == 2u) ? 600u : ((sense == 3u) ? 768u  : 480u));
+    g->dshift = (uint8_t)((vid >> 4) & 3u);
+    g->rowbytes = 1024u;
+    g->base = (volatile uint8_t *)(uintptr_t)scrn;
+    return 1;
+#else
     uint8_t mmu32 = usb9_mmu32();
     if (mmu32 && (scrn >> 20) == 0x00Bu)
         scrn |= 0xFB000000u;
@@ -600,6 +614,7 @@ static int fb_get_geom(fb_geom_t *g)
     g->rowbytes = is_sc ? (uint16_t)((raw_rb + 15u) & ~15u) : raw_rb;
     g->base = (volatile uint8_t *)(uintptr_t)scrn;
     return 1;
+#endif
 }
 
 static uint8_t fb_get_pixel(const fb_geom_t *g, uint16_t x, uint16_t y)
@@ -762,7 +777,7 @@ int16_t usb9_ramdisk_status_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
 int16_t usb9_ramdisk_ctl_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
 {
     if (cs == PANOMAC_CS_RD_ENABLE) {
-        uint16_t want_blks = *(uint16_t *)(pb + 28u);
+        uint32_t want_blks = (uint32_t)(*(uint16_t *)(pb + 28u));
         uint32_t reg = SYS_ROMDISK_REG;
         uint32_t blks;
         if ((reg & SYS_RD_FLAG_LOADED) == 0u) {
@@ -773,11 +788,11 @@ int16_t usb9_ramdisk_ctl_cs(usb9_state_t *st, uint16_t cs, uint8_t *pb)
             for (uint32_t w = 0u; w < 512u; w++)
                 w32[w] = 0u;
             blks = (want_blks > 0u && want_blks <= SYS_RD_MAX_BLOCKS)
-                 ? (uint32_t)want_blks
+                 ? want_blks
                  : SYS_RD_MAX_BLOCKS;
         } else {
             blks = (want_blks > 0u && want_blks <= SYS_RD_MAX_BLOCKS)
-                 ? (uint32_t)want_blks
+                 ? want_blks
                  : ((reg & SYS_RD_BLKS_MASK) ? (reg & SYS_RD_BLKS_MASK) : SYS_RD_MAX_BLOCKS);
         }
 

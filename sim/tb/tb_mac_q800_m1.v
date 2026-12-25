@@ -199,7 +199,15 @@ module tb_mac_q800_m1;
         cpu_addr = 32'h00F0_0000; #1;
         if (!sel_via1) begin $display("FAIL 24b VIA1"); errs = errs + 1; end
         cpu_addr = 32'h00FF_000C; #1;
-        if (!sel_board_ctrl) begin $display("FAIL 24b board_ctrl"); errs = errs + 1; end
+        if (!sel_sys_ctrl) begin $display("FAIL 24b sys_ctrl"); errs = errs + 1; end
+        cpu_addr = 32'h00FF_1010; #1;
+        if (!sel_gpio_uart) begin $display("FAIL 24b gpio_uart"); errs = errs + 1; end
+        cpu_addr = 32'h00FF_2000; #1;
+        if (!sel_spi) begin $display("FAIL 24b spi"); errs = errs + 1; end
+        cpu_addr = 32'h00FF_3000; #1;
+        if (!sel_clk_i2c) begin $display("FAIL 24b clk_i2c"); errs = errs + 1; end
+        cpu_addr = 32'h00FF_8000; #1;
+        if (!sel_ddr2 || ddr2_addr !== 27'h520_0000) begin $display("FAIL 24b paged RAMDisk"); errs = errs + 1; end
         mmu_en = 1'b0; mmu_32bit = 1'b1;
 
         // 2. VIA2 slot IRQ routing (bit 6 = Slot $0/DAFB) & _PowerOff

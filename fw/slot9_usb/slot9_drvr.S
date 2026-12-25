@@ -13,8 +13,13 @@ _drvr_start:
     .short  drvr_ctl    - _drvr_start
     .short  drvr_status - _drvr_start
     .short  drvr_close  - _drvr_start
+#ifdef PANOMAC_G2
+    .byte   8
+    .ascii  ".PanoUSB"
+#else
     .byte   9
     .ascii  ".PanoUSB9"
+#endif
     .balign 2
 
 drvr_open:

@@ -9,7 +9,12 @@
 #define USB9_STATE_MAGIC   0x504D3956u /* 'PM9V' */
 #define PM91_MAGIC         0x504D3931u /* 'PM91' */
 #define PM9O_MAGIC         0x504D394Fu /* 'PM9O' */
+#ifdef PANOMAC_G2
+#define ISP_SCRATCH_OFF    0x001Cu
+#define ULPI_ID_MAGIC      0x554C5049u
+#else
 #define ISP_SCRATCH_OFF    0x0308u
+#endif
 #define SYS_SCRATCH_OFF    0x000Cu
 #define PTCF_MAGIC         0x50544346u /* 'PTCF' */
 #define PMCF_MAGIC         0x504D4346u /* 'PMCF' */
@@ -715,10 +720,49 @@ usb_msc_drive_t *usb9_register_romdisk_drive(usb9_state_t *st, uint32_t rd_block
 
 int usb9_romdisk_rw(uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
 {
+    return usb9_romdisk_rw_slot(0u, lba, blocks, buf, is_write);
+}
+
+int usb9_romdisk_rw_slot(uint8_t slot, uint32_t lba, uint32_t blocks, void *buf, uint8_t is_write)
+{
     uint32_t sys_base  = usb9_sys_base();
-    uint32_t rd_blocks = (*(volatile uint32_t *)(sys_base + 0x0020u)) & SYS_RD_BLKS_MASK;
+    uint32_t rd_reg    = *(volatile uint32_t *)(sys_base + 0x0020u);
+    uint32_t rd_blocks = rd_reg & SYS_RD_BLKS_MASK;
     if (!buf || lba + blocks > rd_blocks)
         return -1;
+
+#ifdef PANOMAC_G2
+    /* Direct 46 MB NuBus SuperSlot access in 32-bit mode when active */
+    if (usb9_mmu32() && (rd_reg & SYS_RD_FLAG_ACTIVE) != 0u && slot != 0u) {
+        uint8_t *ss_base = (uint8_t *)(uintptr_t)(((uint32_t)slot << 28) + (lba << 9));
+        uint8_t *ptr = (uint8_t *)buf;
+        uint32_t bytes = blocks << 9;
+        if ((((uintptr_t)ptr) & 3u) == 0u) {
+            volatile uint32_t *w32 = (volatile uint32_t *)ss_base;
+            uint32_t *b32 = (uint32_t *)ptr;
+            uint32_t nwords = bytes >> 2;
+            if (is_write) {
+                for (uint32_t w = 0u; w < nwords; w++)
+                    w32[w] = b32[w];
+            } else {
+                for (uint32_t w = 0u; w < nwords; w++)
+                    b32[w] = w32[w];
+            }
+        } else {
+            volatile uint8_t *w8 = (volatile uint8_t *)ss_base;
+            if (is_write) {
+                for (uint32_t k = 0u; k < bytes; k++)
+                    w8[k] = ptr[k];
+            } else {
+                for (uint32_t k = 0u; k < bytes; k++)
+                    ptr[k] = w8[k];
+            }
+        }
+        return 0;
+    }
+#else
+    (void)slot;
+#endif
 
     uint8_t *ptr = (uint8_t *)buf;
     for (uint32_t b = 0u; b < blocks; b++) {
@@ -1047,12 +1091,17 @@ int16_t usb9_driver_open(void *dce_ptr, void *vbl_fn, void *scsi_fn, void *gne_f
 
     uint32_t rd_blocks = (*(volatile uint32_t *)(usb9_sys_base() + 0x0020u)) & SYS_RD_BLKS_MASK;
     uint8_t  usb_hw_ok = (*hc_scratch == PM91_MAGIC || st->open_ok) ? 1u : 0u;
+#ifdef PANOMAC_G2
+    if (!usb_hw_ok && (*(volatile uint32_t *)usb_base == ULPI_ID_MAGIC))
+        usb_hw_ok = 1u;
+#else
     if (!usb_hw_ok && (*(volatile uint32_t *)(usb_base + 0x40004u) & 1u) != 0u) {
         *(volatile uint32_t *)(usb_base + 0x0300u) = 0u; /* 16-bit bus mode */
         uint16_t id16 = (uint16_t)(*(volatile uint32_t *)(usb_base + 0x0304u) & 0xFFFFu);
         if (id16 == 0x1760u || id16 == 0x1761u)
             usb_hw_ok = 1u;
     }
+#endif
     if (!usb_hw_ok && rd_blocks == 0u) {
         *sys_scratch = 0xBAD90002u;
         return -1;
@@ -1409,7 +1458,7 @@ static int prime_xfer_blocks(usb9_state_t *st, usb_msc_drive_t *drv,
                              uint32_t lba, uint32_t blocks, uint8_t *buf, uint8_t is_write)
 {
     if (drv->is_romdisk)
-        return usb9_romdisk_rw(lba, blocks, buf, is_write);
+        return usb9_romdisk_rw_slot(st->slot, lba, blocks, buf, is_write);
 
     st->in_poll = 1u;
     if (!drv->is_ufi)

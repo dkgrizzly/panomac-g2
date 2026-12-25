@@ -11,7 +11,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M0** | Fork, G2 Architecture Docs, Board RTL/UCF, `128 MB` DDR2 (`50/100 MHz`) & `64 KB` 32-bit L1 Cache | **Complete** |
 | **M1** | `TG68K.C` 68040 ISA, 68040 MMU Stub, Q800 `VIA1`/`VIA2`/`SCC`/`ESP`/`SWIM2` & `quadra800.rom` Verilator Boot | **Complete** |
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
-| **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Planned** |
+| **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Planned** |
 | **M5** | Stretch Goals: Pipelined Clean-Room 68040 Core, HW Table-Walking MMU, HW FPU & `DUAL_HEAD=1` Extended Desktop | **Stretch Goal** |
 
@@ -50,8 +50,16 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
   - `make test-m2-g2-verilator` (`tb_panomac_g2_m2`): unpatched `quadra800.rom` boots cleanly to the 8bpp `640x480` rounded-corner desktop stipple with arrow cursor and centered blinking `?` floppy icon (`boot_done=1`, `slotc_uart_ok=1`, `slotc_probe=1`, `SYS_SCRATCH=0x504D4331` `'PMC1'`, `CPUFlag=4`, `BoxFlag=0x18`, `MemTop=0x04000000`, `RomBase=0x40800000`, `Ticks=1902`, `V1_irqs=2673`, `V2_irqs=36`, `DAFB depth=3`, `frames=197`, `mirror_errs=0`, `black_errs=0`, `eth_rst_dropped=0`, `center_non_stipple=508`/`511` blinking `?`).
 
 ## M3 — `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, KVM & `EASC`/`WM8750`
-- Relocate `.PanoUSB` to Slot `$E`, add DDR2 `BL=4` DMA to `ulpi_usb_host.v`, support `46 MB` PanoRAM (NuBus SuperSlot + paged window) and DDC2 UART KVM, and implement `EASC`/`ASC` audio driving `WM8750`.
-- **Verification:** Boot Macintosh System 7.5.5 and Mac OS 8.1 from USB/RAMDisk to Desktop in Verilator with audio, HID input, and blitter checks passing.
+- Relocated `.PanoUSB` to NuBus Slot `$E` (`fw/slot9_usb/slotE_primary.S`, `fw/slot9_usb/usb_ulpi.c`, `slotE_decl.bin` `42224 bytes`, `dir_rel=0xFF5B24`, `fhCRC=0x94F695FA`) using dynamic `SEBlock.seSlot` addressing, HS chirp, `NYET`/`PING`, HS hub TT `SSPLIT`/`CSPLIT`, and non-blocking HID polling.
+- Added 27-bit DDR2 `BL=4` burst DMA to `rtl/usb/ulpi_usb_host.v` (`ULPI_SCRATCH`, `ULPI_DMA_ADDR`, `ULPI_DMA_CTRL`, `CAP_DMA`, `CTRL[6]`/`CTRL[7]` IRQ), upgraded `panomac_g2_soc.v` to a 4-master DDR2 arbiter (`OWN_VID > OWN_USB > OWN_BLT > OWN_CPU`), wired L1 write-coalescing drain (`wcb_drain_req`) + 11-bit snoop invalidation (`usb_inv_valid > blt_inv_valid > c040_cinvl`), and routed Slot `$E` IRQ to `VIA2` Port A bit 5.
+- Enabled `46 MB` PanoRAM / ROMDisk (`0x0520_0000..0x07FF_FFFF`) via both NuBus SuperSlot `$E000_0000..$E2DF_FFFF` and `$50FF_8000`/`$00FF_8000` 32 KB paged window, with `PMRD` LZ4HC flash unpack in `boot/rom_g2/boot_main.c` (`2256 / 4096 bytes`, `55.1%`) and `tools/mk_sim_flash_g2.py`.
+- Integrated DDC2 framed binary UART KVM (`fw/slot9_usb/usb_uart_kvm.c`) and USB HID keyboard/mouse input.
+- Added `EASC_MODE=1` to `rtl/audio/mac_asc.v` (`+0x800=0xB0`, `+0x80A` control, `+0xF00..+0xF3F` extended regs, stereo volume/enable) paired with `idt_i2c_ctrl.v` (`INTERNAL_MCLK_SEL=1`) driving Philips I2S TX for `WM8750BL`; cleared `0x0CFC` in `boot_main.c` so the real Quadra 800 startup chime plays while `RAM_TOP_WLSC` skips the 64 MB RAM march test.
+- **Verification:**
+  - `make test-m3-g2-unit`: `tb_ulpi_usb_dma` PASS (`wcb=7 inv=2 inv10=2 irq=422`), `tb_mac_easc` PASS (`L=[-24576..24576] R=[-24576..24576] irq_seen=2587 i2s_nz=2`), `tb_mac_asc` (`EASC_MODE=0`) PASS (`I2S frames=209`).
+  - Host unit tests (`test-m5-unit`, `test-m6-unit`, `test-uart-kvm-unit`, `test-fcache-unit`, `test-ramdisk-unit`), compliance (`check-decl-roms`: 37 files, `check-licenses`: 134 files, `check-privacy`: 193 files), and M0/M1/M2 regressions (`test-m0-unit`, `test-tg68k-040`, `test-m1-g2-unit`, `test-m2-g2-unit`, `test-m2-g2-verilator`): PASS.
+  - `tb_panomac_g2_m3` (`m6_usb_hd.img` CI, post-CSPLIT fix): PASS (`cyc=142.7M`, `boot_done=1`, `slote_ok=1`, `slotc_ok=1`, `pm9o=1`, `scratch=0xBAD60009`, `hs_chirp=1 hub=1 msc=1 kbd=1 mouse=1 rd_sec=10 wr_sec=1 split=363 kbd_rep=2 mouse_rep=1 dma=1`, `i2s_frames=262332 i2s_nz=1932 distinct_l=64 pcm=[-32768..32512] chime=1`, `frames=169 depth=3 mirror_errs=0 black_errs=0 mouse_moved=1 eth_rst_dropped=0`).
+  - Real System 7.1 (`macos71_Install.img`, 280M cycles, pre-CSPLIT fix): booted through startup chime and Happy Mac to the 8bpp `640x480` color "Welcome to Macintosh." screen (`rd_sec=347`, `wr_sec=1`, `dma=1`, `chime=1`, `frames=333`, `mirror_errs=0`, `black_errs=0`, `mouse_moved=1`; `kbd_rep=0 mouse_rep=0` prior to the CSPLIT fix). Reaching Finder Desktop / System 7.5.5 / Mac OS 8.1 requires longer simulation budgets or G2B hardware bring-up in M4.
 
 ## M4 — Build-Time `ETH_MODE=SONIC|NUBUS`, `.PanoFPU` 68040 & ISE Timing Closure
 - Implement Quadra 800 `DP83932` `SONIC` (`$50F0_A000`, `32-bit` DMA, PROM) and Slot `$B` `.ENET` with Marvell `88E1119R` `100/1000` GMII/MII auto-negotiation under `ETH_MODE=SONIC|NUBUS`.

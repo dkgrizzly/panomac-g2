@@ -5,12 +5,13 @@
 `timescale 1ns / 1ps
 
 module ulpi_usb_host #(
-    parameter integer SIM_FAST_CHIRP = 0
+    parameter integer SIM_FAST_CHIRP = 0,
+    parameter integer MEM_ADDR_W     = 27
 ) (
     input  wire        clk,         // SoC bus clock (50 MHz on G2)
     input  wire        rst_n,
 
-    // AHB-Lite Slave (0x2000_0000 window)
+    // AHB-Lite Slave (0x2000_0000 window / Slot $E MMIO)
     input  wire        hsel,
     input  wire [1:0]  htrans,
     input  wire        hwrite,
@@ -21,6 +22,30 @@ module ulpi_usb_host #(
     output wire        hreadyout,
     output wire        hresp,
     output wire        usb_irq,
+
+    // 64 KB L1 Cache Coherence Hooks
+    output wire                  wcb_drain_req,
+    input  wire                  wcb_busy,
+    output reg                   inv_valid = 1'b0,
+    output reg  [10:0]           inv_index = 11'd0,
+    input  wire                  inv_busy,
+
+    // 27-bit DDR2 BL=4 Burst DMA Master (clk domain)
+    output reg                   dma_req = 1'b0,
+    output reg                   dma_we = 1'b0,
+    output wire                  dma_burst,
+    output reg  [MEM_ADDR_W-1:2] dma_addr = {(MEM_ADDR_W-2){1'b0}},
+    output reg  [31:0]           dma_wdata0 = 32'd0,
+    output reg  [31:0]           dma_wdata1 = 32'd0,
+    output reg  [31:0]           dma_wdata2 = 32'd0,
+    output reg  [31:0]           dma_wdata3 = 32'd0,
+    output wire [3:0]            dma_wstrb0,
+    output wire [3:0]            dma_wstrb1,
+    output wire [3:0]            dma_wstrb2,
+    output wire [3:0]            dma_wstrb3,
+    input  wire [31:0]           dma_rdata,
+    input  wire                  dma_rvalid,
+    input  wire                  dma_ready,
 
     // External ULPI PHY Pads (SMSC USB3300 @ 60 MHz)
     input  wire        ulpi_clk,
@@ -37,9 +62,25 @@ module ulpi_usb_host #(
 `endif
 );
 
+    function [31:0] bswap32;
+        input [31:0] v;
+        begin
+            bswap32 = {v[7:0], v[15:8], v[23:16], v[31:24]};
+        end
+    endfunction
+
     reg tx_rd_retry = 1'b0;
-    assign hreadyout = !tx_rd_retry;
-    assign hresp     = 1'b0;
+    wire dma_busy;
+    wire ahb_is_tx_req;
+    wire ahb_is_rx_req;
+
+    assign hreadyout  = !tx_rd_retry && !(dma_busy && (ahb_is_tx_req || ahb_is_rx_req));
+    assign hresp      = 1'b0;
+    assign dma_burst  = 1'b1;
+    assign dma_wstrb0 = 4'hF;
+    assign dma_wstrb1 = 4'hF;
+    assign dma_wstrb2 = 4'hF;
+    assign dma_wstrb3 = 4'hF;
 
     // -------------------------------------------------------------------------
     // USB CRC-5 (11-bit Tokens/SOF & 19-bit SPLIT) and CRC-16 (Data), LSB-First
@@ -132,7 +173,11 @@ module ulpi_usb_host #(
     reg        ctrl_sof_en       = 1'b0;
     reg        ctrl_ls_pre       = 1'b0;
     reg        ctrl_hs_mode      = 1'b0;
+    reg        ctrl_irq_en       = 1'b0;
+    reg        irq_pend          = 1'b0;
     reg        ctrl_clr_auto_tog = 1'b0;
+    reg [31:0] reg_scratch       = 32'd0;
+    reg [MEM_ADDR_W-1:4] reg_dma_addr = {(MEM_ADDR_W-4){1'b0}};
 
     reg [31:0] dbg_trace [0:15];
     reg [4:0]  dbg_wr_idx  = 5'd0;
@@ -182,10 +227,33 @@ module ulpi_usb_host #(
     reg [9:0]  dph_addr         = 10'd0;
     reg [7:0]  tx_rd_stall_addr = 8'd0;
 
+    // 27-bit DDR2 BL=4 Burst DMA FSM State (clk domain)
+    localparam [3:0]
+        DMA_IDLE        = 4'd0,
+        DMA_WCB_WAIT    = 4'd1,
+        DMA_TX_REQ      = 4'd2,
+        DMA_TX_FILL     = 4'd3,
+        DMA_RX_PRE      = 4'd4,
+        DMA_RX_CAP      = 4'd5,
+        DMA_RX_WR_REQ   = 4'd6,
+        DMA_RX_WR_WAIT  = 4'd7,
+        DMA_RX_INV_WAIT = 4'd8;
+
+    reg [3:0]            dma_state      = DMA_IDLE;
+    reg [MEM_ADDR_W-1:4] dma_line_addr  = {(MEM_ADDR_W-4){1'b0}};
+    reg [7:0]            dma_buf_word   = 8'd0;
+    reg [5:0]            dma_bursts_rem = 6'd0; // 1..32 bursts (16..512 B)
+    reg                  dma_dir_tx     = 1'b0;
+    reg                  dma_bswap      = 1'b0;
+    reg [1:0]            dma_lane       = 2'd0;
+
+    assign dma_busy      = (dma_state != DMA_IDLE);
+    assign wcb_drain_req = (dma_state == DMA_WCB_WAIT);
+
     wire [9:0] ahb_req_waddr   = haddr[11:2];
-    wire       ahb_is_tx_req   = (ahb_req_waddr >= 10'h010 && ahb_req_waddr < 10'h020) ||
+    assign     ahb_is_tx_req   = (ahb_req_waddr >= 10'h010 && ahb_req_waddr < 10'h020) ||
                                  (ahb_req_waddr >= 10'h100 && ahb_req_waddr < 10'h180);
-    wire       ahb_is_rx_req   = (ahb_req_waddr >= 10'h020 && ahb_req_waddr < 10'h030) ||
+    assign     ahb_is_rx_req   = (ahb_req_waddr >= 10'h020 && ahb_req_waddr < 10'h030) ||
                                  (ahb_req_waddr >= 10'h200 && ahb_req_waddr < 10'h280);
     wire [7:0] tx_req_idx      = haddr[10] ? {1'b0, haddr[8:2]} : {4'd0, haddr[5:2]};
     wire [7:0] rx_req_idx      = haddr[11] ? {1'b0, haddr[8:2]} : {4'd0, haddr[5:2]};
@@ -194,13 +262,21 @@ module ulpi_usb_host #(
                                  ((dph_addr >= 10'h010 && dph_addr < 10'h020) ||
                                   (dph_addr >= 10'h100 && dph_addr < 10'h180));
     wire [7:0] tx_dph_widx     = dph_addr[8] ? {1'b0, dph_addr[6:0]} : {4'd0, dph_addr[3:0]};
-    wire       tx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req;
-    wire       rx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_rx_req;
+    wire       tx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req && !dma_busy;
+    wire       rx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_rx_req && !dma_busy;
 
-    wire       tx_ram_en_a     = dph_is_tx_wr || tx_ahb_rd_now || tx_rd_retry;
-    wire       tx_ram_we_a     = dph_is_tx_wr;
-    wire [7:0] tx_ram_addr_a   = dph_is_tx_wr ? tx_dph_widx :
-                                 (tx_rd_retry ? tx_rd_stall_addr : tx_req_idx);
+    wire       dma_tx_we_now   = (dma_state == DMA_TX_FILL) && dma_rvalid;
+    wire       dma_rx_rd_now   = (dma_state == DMA_RX_PRE) ||
+                                 ((dma_state == DMA_RX_CAP) && (dma_lane != 2'd3));
+    wire [7:0] dma_rx_rd_addr  = (dma_state == DMA_RX_PRE) ? dma_buf_word :
+                                 (dma_buf_word + {6'd0, dma_lane} + 8'd1);
+
+    wire        tx_ram_en_a    = dma_busy ? dma_tx_we_now : (dph_is_tx_wr || tx_ahb_rd_now || tx_rd_retry);
+    wire        tx_ram_we_a    = dma_busy ? dma_tx_we_now : dph_is_tx_wr;
+    wire [7:0]  tx_ram_addr_a  = dma_busy ? dma_buf_word :
+                                 (dph_is_tx_wr ? tx_dph_widx :
+                                  (tx_rd_retry ? tx_rd_stall_addr : tx_req_idx));
+    wire [31:0] tx_ram_wdata_a = dma_busy ? (dma_bswap ? bswap32(dma_rdata) : dma_rdata) : hwdata;
     wire [31:0] tx_ram_rdata_a;
 
     // -------------------------------------------------------------------------
@@ -215,7 +291,7 @@ module ulpi_usb_host #(
         .en_a    (tx_ram_en_a),
         .we_a    (tx_ram_we_a),
         .addr_a  (tx_ram_addr_a),
-        .wdata_a (hwdata),
+        .wdata_a (tx_ram_wdata_a),
         .rdata_a (tx_ram_rdata_a),
 
         .clk_b   (ulpi_clk),
@@ -239,8 +315,8 @@ module ulpi_usb_host #(
         .rdata_a (rx_ram_rdata_a_unused),
 
         .clk_b   (clk),
-        .en_b    (rx_ahb_rd_now),
-        .addr_b  (rx_req_idx),
+        .en_b    (dma_busy ? dma_rx_rd_now : rx_ahb_rd_now),
+        .addr_b  (dma_busy ? dma_rx_rd_addr : rx_req_idx),
         .rdata_b (rx_ram_rdata_b)
     );
 
@@ -1074,20 +1150,27 @@ module ulpi_usb_host #(
     // SoC CDC Status Sync & AHB-Lite Slave (clk domain)
     // -------------------------------------------------------------------------
     (* ASYNC_REG = "TRUE" *) reg [1:0] ack_sync = 2'd0;
+    reg ack_sync_q = 1'b0;
 
     wire soc_busy = (cmd_req_tog != ack_sync[1]);
-    assign usb_irq = 1'b0;
+    assign usb_irq = ctrl_irq_en && irq_pend;
 
     wire [9:0] req_tx_len = {hwdata[27:25], hwdata[6:0]};
+    wire [31:0] rx_word_sw = dma_bswap ? bswap32(rx_ram_rdata_b) : rx_ram_rdata_b;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ack_sync          <= 2'd0;
+            ack_sync_q        <= 1'b0;
             ctrl_phy_rst_n    <= 1'b0;
             ctrl_sof_en       <= 1'b0;
             ctrl_ls_pre       <= 1'b0;
             ctrl_hs_mode      <= 1'b0;
+            ctrl_irq_en       <= 1'b0;
+            irq_pend          <= 1'b0;
             ctrl_clr_auto_tog <= 1'b0;
+            reg_scratch       <= 32'd0;
+            reg_dma_addr      <= {(MEM_ADDR_W-4){1'b0}};
             cmd_req_tog       <= 1'b0;
             cmd_is_phy        <= 1'b0;
             cmd_is_chirp      <= 1'b0;
@@ -1113,12 +1196,140 @@ module ulpi_usb_host #(
             dph_addr          <= 10'd0;
             tx_rd_retry       <= 1'b0;
             tx_rd_stall_addr  <= 8'd0;
+            dma_state         <= DMA_IDLE;
+            dma_line_addr     <= {(MEM_ADDR_W-4){1'b0}};
+            dma_buf_word      <= 8'd0;
+            dma_bursts_rem    <= 6'd0;
+            dma_dir_tx        <= 1'b0;
+            dma_bswap         <= 1'b0;
+            dma_lane          <= 2'd0;
+            dma_req           <= 1'b0;
+            dma_we            <= 1'b0;
+            dma_addr          <= {(MEM_ADDR_W-2){1'b0}};
+            dma_wdata0        <= 32'd0;
+            dma_wdata1        <= 32'd0;
+            dma_wdata2        <= 32'd0;
+            dma_wdata3        <= 32'd0;
+            inv_valid         <= 1'b0;
+            inv_index         <= 11'd0;
         end else begin
-            ack_sync <= {ack_sync[0], cmd_ack_tog};
+            ack_sync       <= {ack_sync[0], cmd_ack_tog};
+            ack_sync_q     <= ack_sync[1];
+
+            if (inv_valid && !inv_busy)
+                inv_valid <= 1'b0;
+
+            if (ctrl_irq_en && (ack_sync[1] != ack_sync_q))
+                irq_pend <= 1'b1;
+
+            // -----------------------------------------------------------------
+            // 27-bit DDR2 BL=4 Burst DMA Engine FSM
+            // -----------------------------------------------------------------
+            case (dma_state)
+                DMA_IDLE: begin
+                    dma_req <= 1'b0;
+                end
+
+                DMA_WCB_WAIT: begin
+                    if (!wcb_busy) begin
+                        if (dma_dir_tx) begin
+                            dma_req  <= 1'b1;
+                            dma_we   <= 1'b0;
+                            dma_addr <= {dma_line_addr, 2'd0};
+                            dma_lane <= 2'd0;
+                            dma_state <= DMA_TX_REQ;
+                        end else begin
+                            dma_lane  <= 2'd0;
+                            dma_state <= DMA_RX_PRE;
+                        end
+                    end
+                end
+
+                DMA_TX_REQ: begin
+                    if (dma_ready) begin
+                        dma_req   <= 1'b0;
+                        dma_lane  <= 2'd0;
+                        dma_state <= DMA_TX_FILL;
+                    end
+                end
+
+                DMA_TX_FILL: begin
+                    if (dma_rvalid) begin
+                        dma_buf_word <= dma_buf_word + 8'd1;
+                        if (dma_lane == 2'd3) begin
+                            dma_line_addr <= dma_line_addr + {{(MEM_ADDR_W-5){1'b0}}, 1'b1};
+                            if (dma_bursts_rem == 6'd1) begin
+                                dma_bursts_rem <= 6'd0;
+                                if (ctrl_irq_en)
+                                    irq_pend <= 1'b1;
+                                dma_state      <= DMA_IDLE;
+                            end else begin
+                                dma_bursts_rem <= dma_bursts_rem - 6'd1;
+                                dma_req        <= 1'b1;
+                                dma_we         <= 1'b0;
+                                dma_addr       <= {dma_line_addr + {{(MEM_ADDR_W-5){1'b0}}, 1'b1}, 2'd0};
+                                dma_lane       <= 2'd0;
+                                dma_state      <= DMA_TX_REQ;
+                            end
+                        end else begin
+                            dma_lane <= dma_lane + 2'd1;
+                        end
+                    end
+                end
+
+                DMA_RX_PRE: begin
+                    dma_lane  <= 2'd0;
+                    dma_state <= DMA_RX_CAP;
+                end
+
+                DMA_RX_CAP: begin
+                    case (dma_lane)
+                        2'd0: dma_wdata0 <= rx_word_sw;
+                        2'd1: dma_wdata1 <= rx_word_sw;
+                        2'd2: dma_wdata2 <= rx_word_sw;
+                        default: dma_wdata3 <= rx_word_sw;
+                    endcase
+                    if (dma_lane == 2'd3) begin
+                        dma_buf_word <= dma_buf_word + 8'd4;
+                        dma_req      <= 1'b1;
+                        dma_we       <= 1'b1;
+                        dma_addr     <= {dma_line_addr, 2'd0};
+                        dma_state    <= DMA_RX_WR_REQ;
+                    end else begin
+                        dma_lane <= dma_lane + 2'd1;
+                    end
+                end
+
+                DMA_RX_WR_REQ: begin
+                    if (dma_ready) begin
+                        dma_req   <= 1'b0;
+                        inv_valid <= 1'b1;
+                        inv_index <= dma_line_addr[14:4];
+                        dma_state <= DMA_RX_WR_WAIT;
+                    end
+                end
+
+                DMA_RX_WR_WAIT: begin
+                    if (dma_ready && !inv_valid && !inv_busy) begin
+                        dma_line_addr <= dma_line_addr + {{(MEM_ADDR_W-5){1'b0}}, 1'b1};
+                        if (dma_bursts_rem == 6'd1) begin
+                            dma_bursts_rem <= 6'd0;
+                            if (ctrl_irq_en)
+                                irq_pend <= 1'b1;
+                            dma_state      <= DMA_IDLE;
+                        end else begin
+                            dma_bursts_rem <= dma_bursts_rem - 6'd1;
+                            dma_state      <= DMA_RX_PRE;
+                        end
+                    end
+                end
+
+                default: dma_state <= DMA_IDLE;
+            endcase
 
             if (tx_rd_retry) begin
                 tx_rd_retry <= 1'b0;
-            end else if (dph_is_tx_wr && hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req) begin
+            end else if (!dma_busy && dph_is_tx_wr && hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req) begin
                 tx_rd_retry      <= 1'b1;
                 tx_rd_stall_addr <= tx_req_idx;
             end
@@ -1129,16 +1340,21 @@ module ulpi_usb_host #(
                 dph_addr <= haddr[11:2];
             end
 
-            if (dph_act && dph_wr && !tx_rd_retry) begin
+            if (dph_act && dph_wr && !tx_rd_retry && !(dma_busy && (ahb_is_tx_req || ahb_is_rx_req))) begin
                 case (dph_addr)
                     10'h001: begin
                         ctrl_phy_rst_n <= hwdata[0];
                         ctrl_sof_en    <= hwdata[2];
                         ctrl_ls_pre    <= hwdata[3];
                         ctrl_hs_mode   <= hwdata[4];
+                        ctrl_irq_en    <= hwdata[6];
+                        if (hwdata[7])
+                            irq_pend <= 1'b0;
                         if (!hwdata[0]) begin
                             cmd_req_tog       <= 1'b0;
                             ack_sync          <= 2'd0;
+                            ack_sync_q        <= 1'b0;
+                            irq_pend          <= 1'b0;
                             cmd_is_chirp      <= 1'b0;
                             ctrl_clr_auto_tog <= ~ctrl_clr_auto_tog;
                         end else if (hwdata[5] && !soc_busy) begin
@@ -1178,6 +1394,20 @@ module ulpi_usb_host #(
                         cmd_spl_s    <= hwdata[16];
                         cmd_spl_et   <= hwdata[18:17];
                     end
+                    10'h007: begin
+                        reg_scratch <= hwdata;
+                    end
+                    10'h008: if (!dma_busy) begin
+                        reg_dma_addr <= hwdata[MEM_ADDR_W-1:4];
+                    end
+                    10'h009: if (!dma_busy && hwdata[5:0] != 6'd0) begin
+                        dma_bursts_rem <= (hwdata[7:0] > 8'd32) ? 6'd32 : hwdata[5:0];
+                        dma_buf_word   <= hwdata[15:8];
+                        dma_dir_tx     <= hwdata[16];
+                        dma_bswap      <= hwdata[17];
+                        dma_line_addr  <= reg_dma_addr;
+                        dma_state      <= DMA_WCB_WAIT;
+                    end
                     default: ;
                 endcase
             end
@@ -1197,8 +1427,8 @@ module ulpi_usb_host #(
         end else begin
             case (dph_addr)
                 10'h000: hrdata = 32'h554C_5049; // "ULPI"
-                10'h001: hrdata = {26'd0, u_chirp_active, ctrl_hs_mode, ctrl_ls_pre,
-                                   ctrl_sof_en, 1'b0, ctrl_phy_rst_n};
+                10'h001: hrdata = {24'd0, irq_pend, ctrl_irq_en, u_chirp_active, ctrl_hs_mode,
+                                   ctrl_ls_pre, ctrl_sof_en, 1'b0, ctrl_phy_rst_n};
                 10'h002: hrdata = {2'd0, sof_frame, u_rx_bytes[6:0], u_rx_pid, u_hs_chirp_ok,
                                    u_rx_crc_e, u_rx_tmo, u_rx_ok, u_vbus_vld, u_line_st, soc_busy};
                 10'h003: hrdata = {u_err_state[4:0], u_state[4:0], u_err_cause, ulpi_dir, u_tx_idx[3:0],
@@ -1207,6 +1437,9 @@ module ulpi_usb_host #(
                                    cmd_spl_port, cmd_spl_sc, cmd_spl_hub};
                 10'h006: hrdata = {5'd0, sof_frame, u_chirp_active, u_hs_active,
                                    u_hs_chirp_ok, sof_uframe, u_rx_bytes};
+                10'h007: hrdata = reg_scratch;
+                10'h008: hrdata = {{(32-MEM_ADDR_W){1'b0}}, reg_dma_addr, 4'd0};
+                10'h009: hrdata = {1'b1, 13'd0, dma_bswap, dma_dir_tx, 15'd0, dma_busy};
                 default: hrdata = 32'd0;
             endcase
         end

@@ -53,6 +53,7 @@ PANOMAC_M1_VERILOG := \
 
 .PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
         test-ddr2-unit test-l1-cache-unit test-m0-unit \
+        boot-g2 test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator test-m1-g2 \
         tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl \
         test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
@@ -899,6 +900,66 @@ test-l1-cache-unit: | $(BUILD_DIR)
 
 test-m0-unit: test-ddr2-unit test-l1-cache-unit check-licenses check-privacy
 	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
+
+PANOMAC_G2_M1_VERILOG := \
+	rtl/top/panomac_g2_soc.v \
+	rtl/mac/m68k_bus16_to_32.v \
+	rtl/mac/mac_l1_cache.v \
+	rtl/mac/mac_q800_mmu.v \
+	rtl/mac/m68k_ahb_bridge.v \
+	rtl/mac/mac_via1.v \
+	rtl/mac/mac_via2.v \
+	rtl/mac/mac_rtc_pram.v \
+	rtl/mac/mac_q800_io_stubs.v \
+	rtl/audio/mac_asc.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/periph/uart_dbg.v \
+	rtl/mem/spi_master.v
+
+$(BUILD_DIR)/boot_g2.elf: boot/rom_g2/boot.ld boot/rom_g2/start.S boot/rom_g2/lz4_dec.c boot/rom_g2/boot_main.c | $(BUILD_DIR)
+	$(M68K_CC) -m68040 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic -fomit-frame-pointer \
+		-Wall -Wextra -Werror -Wl,-T,boot/rom_g2/boot.ld \
+		boot/rom_g2/start.S boot/rom_g2/lz4_dec.c boot/rom_g2/boot_main.c -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/boot_g2.hex: $(BUILD_DIR)/boot_g2.elf tools/bin2hex32.py
+	$(M68K_OBJCOPY) -O binary $< $(BUILD_DIR)/boot_g2.bin
+	$(PYTHON) tools/bin2hex32.py $(BUILD_DIR)/boot_g2.bin -o $@ --words 1024 --big-endian
+
+boot-g2: $(BUILD_DIR)/boot_g2.hex
+
+$(BUILD_DIR)/q800_sim_flash.bin: $(QUADRA_ROM) tools/mk_sim_flash_g2.py | $(BUILD_DIR)
+	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
+	$(PYTHON) tools/mk_sim_flash_g2.py $(QUADRA_ROM) -o $@
+
+$(BUILD_DIR)/test_040.hex: boot/test_040/test_040.ld boot/test_040/test_040.S | $(BUILD_DIR)
+	$(M68K_CC) -m68040 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic \
+		-Wl,-T,boot/test_040/test_040.ld boot/test_040/test_040.S -o $(BUILD_DIR)/test_040.elf
+	$(M68K_OBJCOPY) -O binary $(BUILD_DIR)/test_040.elf $(BUILD_DIR)/test_040.bin
+	$(PYTHON) -c "d=open('$(BUILD_DIR)/test_040.bin','rb').read(); d+=b'\x00'*(len(d)%2); open('$@','w').write('\n'.join(f'{d[i]<<8|d[i+1]:04x}' for i in range(0,len(d),2))+'\n')"
+
+test-tg68k-040: $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/test_040.hex sim/tb/tb_tg68k_040.v
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/tb_tg68k_040.vvp $(BUILD_DIR)/tg68k_kernel.v sim/tb/tb_tg68k_040.v
+	$(VVP) $(BUILD_DIR)/tb_tg68k_040.vvp
+
+test-m1-g2-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_q800_m1.vvp \
+		rtl/mac/mac_q800_mmu.v rtl/mac/mac_via2.v rtl/mac/mac_q800_io_stubs.v sim/tb/tb_mac_q800_m1.v
+	$(VVP) $(BUILD_DIR)/tb_mac_q800_m1.vvp
+
+test-m1-g2-verilator: boot-g2 $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/tb_panomac_g2_m1.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m1
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m1 \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m1.cpp
+	$(BUILD_DIR)/obj_g2_m1/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash.bin
+
+test-m1-g2: test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

@@ -65,7 +65,10 @@ module mac_via1 #(
     reg [6:0]  ifr     = 7'd0;
     reg [6:0]  ier     = 7'd0;
 
-    reg [4:0]  e_div   = 5'd0;
+    localparam [6:0]  E_DIV      = (CPU_CLK_MHZ >= 48) ? 7'd63 :
+                                   (CPU_CLK_MHZ >= 38) ? 7'd49 : 7'd31;
+
+    reg [6:0]  e_div   = 7'd0;
     reg [19:0] vbl_cnt = 20'd0;
     reg [19:0] hz_cnt  = 20'd0;
     reg        hz_pulse = 1'b0;
@@ -117,7 +120,7 @@ module mac_via1 #(
     wire       any_we  = req_write && (we_hi || we_lo);
     wire [7:0] wbyte   = we_hi ? wdata[15:8] : wdata[7:0];
 
-    wire       e_tick  = (e_div == 5'd31);
+    wire       e_tick  = (e_div == E_DIV);
     wire       cpu_acc = req_valid && !req_ack;
     wire       cpu_wr  = cpu_acc && any_we;
     wire       cpu_rd  = cpu_acc && !any_we;
@@ -181,7 +184,7 @@ module mac_via1 #(
             pcr       <= 8'h00;
             ifr       <= 7'd0;
             ier       <= 7'd0;
-            e_div     <= 5'd0;
+            e_div     <= 7'd0;
             vbl_cnt   <= 20'd0;
             hz_cnt    <= 20'd0;
             hz_pulse  <= 1'b0;
@@ -208,9 +211,9 @@ module mac_via1 #(
                 adb_pwr_rel_pend   <= 1'b1;
             end
 
-            // E-clock divider (781.25 kHz @ 25 MHz)
-            e_div <= e_div + 5'd1;
-            if (e_div == 5'd31) begin
+            // E-clock divider (~781.25 kHz)
+            e_div <= (e_div == E_DIV) ? 7'd0 : (e_div + 7'd1);
+            if (e_div == E_DIV) begin
                 // Timer 1
                 if (t1c == 16'd0) begin
                     t1c <= t1l;

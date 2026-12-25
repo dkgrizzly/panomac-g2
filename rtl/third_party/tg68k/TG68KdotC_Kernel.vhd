@@ -140,7 +140,12 @@ entity TG68KdotC_Kernel is
 		CACR_out					: out std_logic_vector( 3 downto 0);
 		VBR_out					: out std_logic_vector(31 downto 0);
 		pmmu_stub_en			: in std_logic:='1';
-		pmmu_op					: out std_logic
+		pmmu_op					: out std_logic;
+		cpu_040_en				: in std_logic:='0';
+		c040_cache_op			: out std_logic_vector(2 downto 0);
+		c040_cache_scope		: out std_logic_vector(1 downto 0);
+		c040_cache_addr			: out std_logic_vector(31 downto 0);
+		tc_040_out				: out std_logic_vector(15 downto 0)
 		);
 end TG68KdotC_Kernel;
 
@@ -361,6 +366,45 @@ architecture logic of TG68KdotC_Kernel is
 	signal CACR					: std_logic_vector(13 downto 0);
 	signal DFC					: std_logic_vector(2 downto 0);
 	signal SFC					: std_logic_vector(2 downto 0);
+	-- 68040 control registers & instruction state
+	signal CACR_040_DE			: std_logic := '0';
+	signal CACR_040_IE			: std_logic := '0';
+	signal TC_040				: std_logic_vector(15 downto 0) := (others => '0');
+	signal ITT0_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal ITT1_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal DTT0_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal DTT1_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal MSP_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal ISP_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal MMUSR_040			: std_logic_vector(31 downto 0) := (others => '0');
+	signal URP_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal SRP_040				: std_logic_vector(31 downto 0) := (others => '0');
+	signal c040_op_is_cache		: std_logic := '0';
+	signal c040_op_is_ptest		: std_logic := '0';
+	signal c040_op_push			: std_logic := '0';
+	signal c040_op_inv			: std_logic := '0';
+	signal c040_op_scope		: std_logic_vector(1 downto 0) := "00";
+	signal c040_op_reg			: std_logic_vector(2 downto 0) := "000";
+	signal c040_op_addr_r		: std_logic_vector(31 downto 0) := (others => '0');
+	signal c040_ptest_wr		: std_logic := '0';
+	signal c040_ptest_addr		: std_logic_vector(31 downto 0) := (others => '0');
+	signal c040_cache_op_r		: std_logic_vector(2 downto 0) := "000";
+	signal c040_cache_scope_r	: std_logic_vector(1 downto 0) := "00";
+	-- MOVE16 state
+	signal m16_src				: std_logic_vector(31 downto 0) := (others => '0');
+	signal m16_dst				: std_logic_vector(31 downto 0) := (others => '0');
+	signal m16_abs_hi			: std_logic_vector(15 downto 0) := (others => '0');
+	signal m16_ax				: std_logic_vector(2 downto 0) := "000";
+	signal m16_ay				: std_logic_vector(2 downto 0) := "000";
+	signal m16_ax_inc			: std_logic := '0';
+	signal m16_ay_inc			: std_logic := '0';
+	signal m16_idx				: std_logic_vector(2 downto 0) := "000";
+	type m16_buf_t is array(0 to 7) of std_logic_vector(15 downto 0);
+	signal m16_buf				: m16_buf_t := (others => (others => '0'));
+	signal m16_bus_en			: std_logic;
+	signal m16_bus_wr			: std_logic;
+	signal m16_bus_addr			: std_logic_vector(31 downto 0);
+	signal m16_bus_wdata		: std_logic_vector(15 downto 0);
 	
 
 	signal set					: bit_vector(lastOpcBit downto 0);
@@ -447,6 +491,15 @@ ALU: TG68K_ALU
 	busstate <= state;
 	nResetOut <= '0' WHEN exec(opcRESET)='1' ELSE '1';
 	pmmu_op <= '1' WHEN pmmu_stub_en='1' AND decodeOPC='1' AND clkena_lw='1' AND cpu(1)='1' AND opcode(15 downto 6)="1111000000" ELSE '0';
+	c040_cache_op <= c040_cache_op_r;
+	c040_cache_scope <= c040_cache_scope_r;
+	c040_cache_addr <= c040_op_addr_r;
+	tc_040_out <= TC_040;
+	m16_bus_en <= '1' WHEN (micro_state = m16_rd OR micro_state = m16_wr) ELSE '0';
+	m16_bus_wr <= '1' WHEN (micro_state = m16_wr) ELSE '0';
+	m16_bus_addr <= (m16_dst(31 downto 4) & m16_idx & '0') WHEN (micro_state = m16_wr)
+	                ELSE (m16_src(31 downto 4) & m16_idx & '0');
+	m16_bus_wdata <= m16_buf(conv_integer(m16_idx));
 	
 	-- does shift for byte access. note active low me
 	-- should produce address error on 68000
@@ -554,6 +607,9 @@ PROCESS (long_start, reg_QB, data_write_tmp, exec, data_read, data_write_mux, me
 		IF exec(mem_byte)='1' THEN	--movep
 			data_write <= data_write_tmp(15 downto 8) & data_write_tmp(15 downto 8);
 		END IF;
+		IF m16_bus_wr='1' THEN
+			data_write <= m16_bus_wdata;
+		END IF;
 	END PROCESS;
 	
 -----------------------------------------------------------------------------
@@ -573,8 +629,13 @@ PROCESS (clk, regfile, RDindex_A, RDindex_B, exec)
 					regfile(RDindex_A) <= regin;
 				END IF;
 				
-				IF exec(to_USP)='1' THEN
+				IF exec(to_USP)='1' OR (cpu_040_en='1' AND exec(movec_wr)='1' AND brief(11 downto 0)=X"800") THEN
 					USP <= reg_QA;
+				END IF;
+				IF micro_state=m16_wb1 AND m16_ax_inc='1' THEN
+					regfile(8 + conv_integer(m16_ax)) <= regfile(8 + conv_integer(m16_ax)) + 16;
+				ELSIF micro_state=m16_wb2 AND m16_ay_inc='1' AND m16_ay/=m16_ax THEN
+					regfile(8 + conv_integer(m16_ay)) <= regfile(8 + conv_integer(m16_ay)) + 16;
 				END IF;	
 			END IF;
 		END IF;
@@ -805,19 +866,36 @@ PROCESS (clk)
 					useStackframe2<='1';
 					writePCnext <= trap_trap OR trap_trapv OR exec(trap_chk) OR Z_error;
 				elsif micro_state = trap_berr_pad then
-					if berr_cnt = "00010" then
-						data_write_tmp <= berr_addr; -- SP+0x10 Data Cycle Fault Address
-					elsif berr_cnt = "00000" then
-						data_write_tmp <= X"000001" & '0' & berr_rw & "000101"; -- SP+0x08=0, SP+0x0A=SSW (0x0145 rd / 0x0105 wr)
+					if cpu_040_en = '1' then
+						-- 68040 Format $7 (60 B total: SP+0x08=EA, SP+0x0C={SSW,0}, SP+0x14=FA)
+						if berr_cnt = "00000" then
+							data_write_tmp <= berr_addr;
+						elsif berr_cnt = "00001" then
+							data_write_tmp <= "0000000" & berr_rw & X"050000";
+						elsif berr_cnt = "00011" then
+							data_write_tmp <= berr_addr;
+						else
+							data_write_tmp <= (others => '0');
+						end if;
 					else
-						data_write_tmp <= (others => '0');
+						if berr_cnt = "00010" then
+							data_write_tmp <= berr_addr; -- SP+0x10 Data Cycle Fault Address
+						elsif berr_cnt = "00000" then
+							data_write_tmp <= X"000001" & '0' & berr_rw & "000101"; -- SP+0x08=0, SP+0x0A=SSW (0x0145 rd / 0x0105 wr)
+						else
+							data_write_tmp <= (others => '0');
+						end if;
 					end if;
 				elsif micro_state = trap0 then
 		  -- this is only active for 010+ since in 000 writePC is
 		  -- true in state trap0
 --					if trap_trace='1' or set_exec(opcTRAPV)='1' or Z_error='1' then
 					IF trap_berr='1' THEN
-						data_write_tmp(15 downto 0) <= "1011" & trap_vector(11 downto 0); -- Format $B (0xB008)
+						IF cpu_040_en='1' THEN
+							data_write_tmp(15 downto 0) <= "0111" & trap_vector(11 downto 0); -- Format $7 (0x7008)
+						ELSE
+							data_write_tmp(15 downto 0) <= "1011" & trap_vector(11 downto 0); -- Format $B (0xB008)
+						END IF;
 					ELSIF useStackframe2='1' THEN
 						-- stack frame format #2
 						data_write_tmp(15 downto 0) <= "0010" & trap_vector(11 downto 0); --TH
@@ -996,8 +1074,13 @@ PROCESS (clk, setdisp, memaddr_a, briefdata, memaddr_delta, setdispbyte, datatyp
 
 		memaddr_delta <= memaddr_delta_rega + memaddr_delta_regb;
 		-- if access done, and not aligned, don't increment
-		addr <= memaddr_reg+memaddr_delta;
-		addr_out <= memaddr_reg + memaddr_delta;
+		IF m16_bus_en='1' THEN
+			addr <= m16_bus_addr;
+			addr_out <= m16_bus_addr;
+		ELSE
+			addr <= memaddr_reg + memaddr_delta;
+			addr_out <= memaddr_reg + memaddr_delta;
+		END IF;
 
 		IF use_base='0' THEN
 			memaddr_reg <= (others=>'0');
@@ -1110,6 +1193,13 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 					ELSIF (state ="00" OR TG68_PC_brw = '1') AND stop='0'  THEN				
 						TG68_PC <= TG68_PC_add;
 					END IF;	
+					if trap_berr='0' then
+						if berr='1' and make_berr='0' then
+							berr_addr <= addr;
+							berr_rw   <= NOT state(0);
+							make_berr <= '1';
+						end if;
+					end if;
 				END IF;	
 				IF clkena_lw='1' THEN
 					interrupt <= setinterrupt;
@@ -1125,21 +1215,25 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 					exe_datatype <= set_datatype;
 					exe_opcode <= opcode;
 
-					if(trap_berr='0') then
-						if berr='1' and make_berr='0' then
-							berr_addr <= addr;
-							berr_rw   <= NOT state(0);
-						end if;
-						make_berr <= (berr OR make_berr);
-					else
+					if trap_berr='1' then
 						make_berr <= '0';
 					end if;
 					if micro_state = trap_berr_pad or micro_state = rte_berr then
 						berr_cnt <= berr_cnt - 1;
 					elsif next_micro_state = trap_berr_pad then
-						berr_cnt <= "10100"; -- 20 -> 21 longwords = 84 bytes
+						if cpu_040_en = '1' then
+							berr_cnt <= "01100"; -- 12 -> 13 longwords = 52 B (+8 B = 60 B Format $7)
+						else
+							berr_cnt <= "10100"; -- 20 -> 21 longwords = 84 bytes
+						end if;
 					elsif next_micro_state = rte_berr then
-						berr_cnt <= "10011"; -- 19 -> 20 more longwords after rte4 = 84 bytes total
+						if last_data_in(15 downto 12) = "0100" then
+							berr_cnt <= "00000"; -- Format $4: 1 more longword (16 B total)
+						elsif last_data_in(15 downto 12) = "0111" then
+							berr_cnt <= "01011"; -- Format $7: 12 more longwords (60 B total)
+						else
+							berr_cnt <= "10011"; -- Format $B: 20 more longwords (92 B total)
+						end if;
 					end if;
 						
 					stop <= set_stop OR (stop AND NOT setinterrupt);
@@ -3135,7 +3229,31 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 --				
 ---- 1111 ----------------------------------------------------------------------------		
 			WHEN "1111" =>
-				IF pmmu_stub_en='1' AND cpu(1)='1' AND opcode(11 downto 6)="000000" THEN -- PanoMac 68030 PMMU stub (0xF000..0xF03F)
+				IF cpu_040_en='1' AND opcode(11 downto 8)="0100" THEN -- 68040 CINV* / CPUSH* (0xF400..0xF4FF)
+					IF SVmode='0' THEN
+						trap_priv <= '1';
+						trapmake <= '1';
+					ELSIF decodeOPC='1' THEN
+						setstate <= "01";
+						next_micro_state <= c040_op;
+					END IF;
+				ELSIF cpu_040_en='1' AND opcode(11 downto 8)="0101" THEN -- 68040 PFLUSH* / PTEST (0xF500..0xF5FF)
+					IF SVmode='0' THEN
+						trap_priv <= '1';
+						trapmake <= '1';
+					ELSIF decodeOPC='1' THEN
+						setstate <= "01";
+						next_micro_state <= c040_op;
+					END IF;
+				ELSIF cpu_040_en='1' AND opcode(11 downto 6)="011000" THEN -- 68040 MOVE16 (0xF600..0xF63F)
+					IF decodeOPC='1' THEN
+						setstate <= "00";
+						next_micro_state <= m16_ext1;
+					END IF;
+				ELSIF cpu_040_en='1' AND opcode(11 downto 9)="001" THEN -- 68040 FPU / FSAVE / FRESTORE -> Line-F
+					trap_1111 <= '1';
+					trapmake <= '1';
+				ELSIF pmmu_stub_en='1' AND cpu(1)='1' AND opcode(11 downto 6)="000000" THEN -- PanoMac 68030 PMMU stub (0xF000..0xF03F)
 					ea_only <= '1';
 					IF decodeOPC='1' THEN
 						next_micro_state <= nop;
@@ -3871,15 +3989,15 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 											-- arrive
 					next_micro_state <= rte4;
 				WHEN rte4 =>         -- RTE
-											-- check for stack frame format #2
-					if last_data_in(15 downto 12)="0010" then
-										  -- read another 32 bits in this case
+											-- check for stack frame format #2 / #3 / #4 / #7 / #B
+					if last_data_in(15 downto 12)="0010" or last_data_in(15 downto 12)="0011" then
+										  -- read another 32 bits in this case (12 B total)
 						setstate <= "10"; -- read
 						datatype <= "10"; -- long word
 						set(postadd) <= '1';
 						setstackaddr <= '1';
 						next_micro_state <= rte5;
-					elsif last_data_in(15 downto 12)="1011" then
+					elsif last_data_in(15 downto 12)="1011" or last_data_in(15 downto 12)="0111" or last_data_in(15 downto 12)="0100" then
 						setstate <= "10";
 						datatype <= "10";
 						set(postadd) <= '1';
@@ -3912,14 +4030,19 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 				WHEN movec1 =>		-- MOVEC
 					set(briefext) <= '1';
 					set_writePCbig <='1';
-					IF (brief(11 downto 0)=X"000" OR brief(11 downto 0)=X"001" OR brief(11 downto 0)=X"800" OR brief(11 downto 0)=X"801") OR 
-					   (cpu(1)='1' AND (brief(11 downto 0)=X"002" OR brief(11 downto 0)=X"802" OR brief(11 downto 0)=X"803" OR brief(11 downto 0)=X"804")) THEN
+					IF (cpu_040_en='1' AND (
+						brief(11 downto 0)=X"000" OR brief(11 downto 0)=X"001" OR brief(11 downto 0)=X"002" OR
+						brief(11 downto 0)=X"003" OR brief(11 downto 0)=X"004" OR brief(11 downto 0)=X"005" OR
+						brief(11 downto 0)=X"006" OR brief(11 downto 0)=X"007" OR
+						brief(11 downto 0)=X"800" OR brief(11 downto 0)=X"801" OR
+						brief(11 downto 0)=X"803" OR brief(11 downto 0)=X"804" OR
+						brief(11 downto 0)=X"805" OR brief(11 downto 0)=X"806" OR brief(11 downto 0)=X"807")) OR
+					   (cpu_040_en='0' AND (
+						(brief(11 downto 0)=X"000" OR brief(11 downto 0)=X"001" OR brief(11 downto 0)=X"800" OR brief(11 downto 0)=X"801") OR
+						(cpu(1)='1' AND (brief(11 downto 0)=X"002" OR brief(11 downto 0)=X"802" OR brief(11 downto 0)=X"803" OR brief(11 downto 0)=X"804")))) THEN
 						IF opcode(0)='0' THEN
 							set(Regwrena) <= '1';
 						END IF;
---					ELSIF brief(11 downto 0)=X"800"OR brief(11 downto 0)=X"001" OR brief(11 downto 0)=X"000" THEN
---						trap_addr_error <= '1';
---						trapmake <= '1';
 					ELSE
 						trap_illegal <= '1';
 						trapmake <= '1';
@@ -4068,33 +4191,212 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 					
 				WHEN bf1 =>
 					setstate <="10";
+
+				WHEN c040_op =>
+					setstate <= "00";
+					next_micro_state <= idle;
+
+				WHEN m16_ext1 =>
+					IF opcode(5)='1' THEN
+						setstate <= "10";
+						datatype <= "01";
+						next_micro_state <= m16_rd;
+					ELSE
+						setstate <= "00";
+						next_micro_state <= m16_ext2;
+					END IF;
+
+				WHEN m16_ext2 =>
+					setstate <= "10";
+					datatype <= "01";
+					next_micro_state <= m16_rd;
+
+				WHEN m16_rd =>
+					datatype <= "01";
+					IF m16_idx="111" THEN
+						setstate <= "11";
+						next_micro_state <= m16_wr;
+					ELSE
+						setstate <= "10";
+						next_micro_state <= m16_rd;
+					END IF;
+
+				WHEN m16_wr =>
+					datatype <= "01";
+					IF m16_idx="111" THEN
+						setstate <= "01";
+						next_micro_state <= m16_wb1;
+					ELSE
+						setstate <= "11";
+						next_micro_state <= m16_wr;
+					END IF;
+
+				WHEN m16_wb1 =>
+					setstate <= "01";
+					next_micro_state <= m16_wb2;
+
+				WHEN m16_wb2 =>
+					setstate <= "00";
+					next_micro_state <= idle;
 	
 				WHEN OTHERS => NULL;
 			END CASE;
 	END PROCESS;
 
 -----------------------------------------------------------------------------
+-- 68040 CINV/CPUSH, PFLUSH/PTEST & MOVE16 state machine
+-----------------------------------------------------------------------------
+  process (clk)
+  begin
+	if rising_edge(clk) then
+	  c040_cache_op_r <= "000";
+	  c040_ptest_wr   <= '0';
+	  if Reset = '1' then
+		c040_op_is_cache <= '0';
+		c040_op_is_ptest <= '0';
+		c040_op_push     <= '0';
+		c040_op_inv      <= '0';
+		c040_op_scope    <= "00";
+		c040_op_reg      <= "000";
+		c040_op_addr_r   <= (others => '0');
+		c040_cache_scope_r <= "00";
+		c040_ptest_addr  <= (others => '0');
+		m16_src          <= (others => '0');
+		m16_dst          <= (others => '0');
+		m16_abs_hi       <= (others => '0');
+		m16_ax           <= "000";
+		m16_ay           <= "000";
+		m16_ax_inc       <= '0';
+		m16_ay_inc       <= '0';
+		m16_idx          <= "000";
+	  elsif clkena_lw = '1' then
+		if cpu_040_en = '1' and decodeOPC = '1' and opcode(15 downto 12) = "1111" then
+		  if opcode(11 downto 8) = "0100" then
+			c040_op_is_cache <= '1';
+			c040_op_is_ptest <= '0';
+			c040_op_push     <= opcode(5);
+			if opcode(7 downto 6) /= "00" then
+			  c040_op_inv <= '1';
+			else
+			  c040_op_inv <= '0';
+			end if;
+			c040_op_scope <= opcode(4 downto 3);
+			c040_op_reg   <= opcode(2 downto 0);
+		  elsif opcode(11 downto 8) = "0101" then
+			c040_op_is_cache <= '0';
+			if opcode(7 downto 3) = "01001" or opcode(7 downto 3) = "01101" then
+			  c040_op_is_ptest <= '1';
+			else
+			  c040_op_is_ptest <= '0';
+			end if;
+			c040_op_reg <= opcode(2 downto 0);
+		  elsif opcode(11 downto 6) = "011000" then
+			m16_ax  <= opcode(2 downto 0);
+			m16_idx <= "000";
+			if opcode(5) = '1' then
+			  m16_ay     <= data_read(14 downto 12);
+			  m16_ax_inc <= '1';
+			  m16_ay_inc <= '1';
+			else
+			  m16_abs_hi <= data_read(15 downto 0);
+			  m16_ay_inc <= '0';
+			  m16_ax_inc <= not opcode(4);
+			end if;
+		  end if;
+		end if;
+
+		if micro_state = c040_op then
+		  c040_op_addr_r <= regfile(8 + conv_integer(c040_op_reg));
+		  if c040_op_is_cache = '1' then
+			c040_cache_op_r    <= '1' & c040_op_push & c040_op_inv;
+			c040_cache_scope_r <= c040_op_scope;
+		  end if;
+		  if c040_op_is_ptest = '1' then
+			c040_ptest_wr   <= '1';
+			c040_ptest_addr <= regfile(8 + conv_integer(c040_op_reg));
+		  end if;
+		  c040_op_is_cache <= '0';
+		  c040_op_is_ptest <= '0';
+		end if;
+
+		if micro_state = m16_ext1 then
+		  if opcode(5) = '1' then
+			m16_src <= regfile(8 + conv_integer(m16_ax));
+			m16_dst <= regfile(8 + conv_integer(m16_ay));
+		  elsif opcode(3) = '0' then
+			m16_src <= regfile(8 + conv_integer(m16_ax));
+			m16_dst <= m16_abs_hi & data_read(15 downto 0);
+		  else
+			m16_src <= m16_abs_hi & data_read(15 downto 0);
+			m16_dst <= regfile(8 + conv_integer(m16_ax));
+		  end if;
+		  m16_idx <= "000";
+		elsif micro_state = m16_ext2 then
+		  null;
+		elsif micro_state = m16_rd then
+		  m16_buf(conv_integer(m16_idx)) <= data_in;
+		  m16_idx <= m16_idx + 1;
+		elsif micro_state = m16_wr then
+		  m16_idx <= m16_idx + 1;
+		end if;
+	  end if;
+	end if;
+  end process;
+
+-----------------------------------------------------------------------------
 -- MOVEC
 -----------------------------------------------------------------------------
-  process (clk, SFC, DFC, VBR, CACR, brief, pmmu_stub_en)
+  process (clk, SFC, DFC, VBR, CACR, CACR_040_DE, CACR_040_IE, TC_040, ITT0_040, ITT1_040,
+           DTT0_040, DTT1_040, USP, MSP_040, ISP_040, MMUSR_040, URP_040, SRP_040,
+           brief, pmmu_stub_en, cpu_040_en)
   begin
-	-- all other hexa codes should give illegal isntruction exception
 	if rising_edge(clk) then
 	  if Reset = '1' then
 		VBR <= (others => '0');
 		CACR <= (others => '0');
-	  elsif clkena_lw = '1' and exec(movec_wr) = '1' then
-		case brief(11 downto 0) is
-		  when X"000" => SFC <= reg_QA(2 downto 0); -- SFC -- 68010+
-		  when X"001" => DFC <= reg_QA(2 downto 0); -- DFC -- 68010+
-		  when X"002" => CACR <= reg_QA(13 downto 0) AND "11001100010011"; -- 68030 WA/DBE/FD/ED/IBE/FI/EI
-		  when X"800" => NULL; -- USP -- 68010+
-		  when X"801" => VBR <= reg_QA; -- 68010+
-		  when X"802" => NULL; -- CAAR -- 68020+
-		  when X"803" => NULL; -- MSP -- 68020+
-		  when X"804" => NULL; -- isP -- 68020+
-		  when others => NULL;
-		end case;
+		CACR_040_DE <= '0';
+		CACR_040_IE <= '0';
+		TC_040 <= (others => '0');
+		ITT0_040 <= (others => '0');
+		ITT1_040 <= (others => '0');
+		DTT0_040 <= (others => '0');
+		DTT1_040 <= (others => '0');
+		MSP_040 <= (others => '0');
+		ISP_040 <= (others => '0');
+		MMUSR_040 <= (others => '0');
+		URP_040 <= (others => '0');
+		SRP_040 <= (others => '0');
+	  else
+		if c040_ptest_wr = '1' then
+		  MMUSR_040 <= c040_ptest_addr(31 downto 12) & X"001";
+		end if;
+		if clkena_lw = '1' and exec(movec_wr) = '1' then
+		  case brief(11 downto 0) is
+			when X"000" => SFC <= reg_QA(2 downto 0);
+			when X"001" => DFC <= reg_QA(2 downto 0);
+			when X"002" =>
+			  if cpu_040_en = '1' then
+				CACR_040_DE <= reg_QA(31);
+				CACR_040_IE <= reg_QA(15);
+			  else
+				CACR <= reg_QA(13 downto 0) AND "11001100010011";
+			  end if;
+			when X"003" => TC_040    <= reg_QA(15 downto 14) & "00000000000000";
+			when X"004" => ITT0_040  <= reg_QA;
+			when X"005" => ITT1_040  <= reg_QA;
+			when X"006" => DTT0_040  <= reg_QA;
+			when X"007" => DTT1_040  <= reg_QA;
+			when X"800" => NULL;
+			when X"801" => VBR       <= reg_QA;
+			when X"802" => NULL;
+			when X"803" => MSP_040   <= reg_QA;
+			when X"804" => ISP_040   <= reg_QA;
+			when X"805" => MMUSR_040 <= reg_QA;
+			when X"806" => URP_040   <= reg_QA(31 downto 9) & "000000000";
+			when X"807" => SRP_040   <= reg_QA(31 downto 9) & "000000000";
+			when others => NULL;
+		  end case;
+		end if;
 	  end if;
 	end if;
 
@@ -4102,21 +4404,31 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 	case brief(11 downto 0) is
 		when X"000" => movec_data <= "00000000000000000000000000000" & SFC;
 		when X"001" => movec_data <= "00000000000000000000000000000" & DFC;
-	  when X"002" =>
-		if pmmu_stub_en = '1' then
-		  movec_data <= "000000000000000000" & CACR;
-		else
-		  movec_data <= "0000000000000000000000000000" & (CACR(3 downto 0) AND "0011");
-		end if;
-
-	  when X"801" => 
-		movec_data <= VBR;
-		--end if;
-	  when others => NULL;
+		when X"002" =>
+		  if cpu_040_en = '1' then
+			movec_data <= CACR_040_DE & "000000000000000" & CACR_040_IE & "000000000000000";
+		  elsif pmmu_stub_en = '1' then
+			movec_data <= "000000000000000000" & CACR;
+		  else
+			movec_data <= "0000000000000000000000000000" & (CACR(3 downto 0) AND "0011");
+		  end if;
+		when X"003" => movec_data <= X"0000" & TC_040;
+		when X"004" => movec_data <= ITT0_040;
+		when X"005" => movec_data <= ITT1_040;
+		when X"006" => movec_data <= DTT0_040;
+		when X"007" => movec_data <= DTT1_040;
+		when X"800" => movec_data <= USP;
+		when X"801" => movec_data <= VBR;
+		when X"803" => movec_data <= MSP_040;
+		when X"804" => movec_data <= ISP_040;
+		when X"805" => movec_data <= MMUSR_040;
+		when X"806" => movec_data <= URP_040;
+		when X"807" => movec_data <= SRP_040;
+		when others => NULL;
 	end case;
   end process;
 
-  CACR_out <= CACR(3 downto 0);
+  CACR_out <= ("00" & CACR_040_DE & CACR_040_IE) when cpu_040_en = '1' else CACR(3 downto 0);
   VBR_out <= VBR;
 -----------------------------------------------------------------------------
 -- Conditions

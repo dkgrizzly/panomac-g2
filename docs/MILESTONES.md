@@ -8,8 +8,8 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
-| **M0** | Fork, G2 Architecture Docs, Board RTL/UCF, `128 MB` DDR2 (`50/100 MHz`) & `64 KB` 32-bit L1 Cache | **In Progress** |
-| **M1** | `TG68K.C` 68040 ISA, 68040 MMU Stub, Q800 `VIA1`/`VIA2`/`SCC`/`ESP`/`SWIM2` & `quadra800.rom` Verilator Boot | **Planned** |
+| **M0** | Fork, G2 Architecture Docs, Board RTL/UCF, `128 MB` DDR2 (`50/100 MHz`) & `64 KB` 32-bit L1 Cache | **Complete** |
+| **M1** | `TG68K.C` 68040 ISA, 68040 MMU Stub, Q800 `VIA1`/`VIA2`/`SCC`/`ESP`/`SWIM2` & `quadra800.rom` Verilator Boot | **Complete** |
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Planned** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Planned** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Planned** |
@@ -31,7 +31,12 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 - Build 27-bit `mac_q800_mmu.v` (RAM `64 MB`, ROM `$4080_0000`, Q800 `$50F0_0000` I/O, NuBus slots `$9-$E`, 68040 transparent translation stub).
 - Implement full `VIA2` + Q800 IRQ controller, `SCC` (`$50F0_C000`), and safe `ESP` SCSI + `SWIM2` stubs.
 - Write `68k` Boot ROM to calibrate DDR2 (`rd_tap`), unpack LZ4HC `quadra800.rom` + `PMDR`, read factory MAC from G2 SPI flash, and jump to ROM reset vector.
-- **Verification:** Unpatched `quadra800.rom` passes startup memory/hardware tests and enters Slot Manager in Verilator.
+- **Verification:** Unpatched `quadra800.rom` passes startup memory/hardware tests and enters Slot Manager in Verilator (`make test-m1-g2`).
+  - `boot_g2.hex`: `1588 / 4096` bytes (`38.8%`), `-m68040 -Os`, single-pass checksum + `WLSC` warm-start magic.
+  - `tb_tg68k_040`: PASS (`MOVEC`/`CAAR`/CINV/CPUSH/PFLUSH/PTEST/`MOVE16`/Format `$7`/Line-F, `cyc=675`).
+  - `tb_mac_q800_m1`: PASS (`mac_q800_mmu`, `mac_via2`, `mac_q800_io_stubs`, 0 warnings).
+  - `tb_panomac_g2_m1`: PASS (`CPUFlag=4`, `BoxFlag=0x18`, `MemTop=0x04000000`, `RomBase=0x40800000`, `HWCfg=0xEC00`, `tc_040=0xC000`, `CINV=1`, `CPUSH=1`, `VIA1=1`, `VIA2=1`, `ESP=1`, `ASC=1`, `MachID=1`, `eth_rst_dropped=0`).
+  - Observed Quadra 800 NuBus slot scan order: **`$E -> $D -> $C -> $B -> $A`** (descending; `$F9` DAFB is handled separately before standard BERR scan). `.ENET` stays cleanly in **Slot `$B`** with no conflict against `$9` (DAFB) or `$E` (`.PanoUSB`).
 
 ## M2 — `DAFB` Video, Mirror Dual-Head & Slot `$C` `.PanoQD` Blitter
 - Implement Quadra 800 `DAFB` (`$F900_0000` / `$F980_0000`) with existing display modes (`512x384` doubled, `640x480`, `800x600`, `1024x768`, `1-24 bpp`), feeding `DVI0` and mirrored `DVI1` (`DUAL_HEAD=0`).

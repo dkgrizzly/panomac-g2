@@ -160,7 +160,7 @@ module g2_video_clkgen (
     DCM_CLKGEN #(
         .CLKFXDV_DIVIDE (2),
         .CLKFX_DIVIDE   (4),
-        .CLKFX_MD_MAX   (3.0),
+        .CLKFX_MD_MAX   (1.5),
         .CLKFX_MULTIPLY (2),
         .CLKIN_PERIOD   (20.000),
         .SPREAD_SPECTRUM("NONE"),

@@ -18,7 +18,9 @@
 #define ETH_CTRL_RX_EN    (1u << 0)
 #define ETH_CTRL_TX_EN    (1u << 1)
 #define ETH_CTRL_RX_IRQ   (1u << 2)
+#define ETH_CTRL_GMII     (1u << 4)
 #define ETH_CTRL_BE_BUF   (1u << 5)
+#define ETH_CTRL_LOOPBACK (1u << 6)
 #define ETH_CTRL_SOFT_RST (1u << 31)
 
 #define ETH_STAT_RX_AVAIL (1u << 0)
@@ -172,6 +174,13 @@ static inline uint32_t enet_rbv_base(void)
     return enet_mmu32() ? 0x50F26000u : 0x00F26000u;
 }
 
+#ifdef PANOMAC_G2
+static inline uint32_t enet_via2_base(void)
+{
+    return enet_mmu32() ? 0x50F02000u : 0x00F02000u;
+}
+#endif
+
 typedef uint32_t u32_unaligned __attribute__((aligned(1)));
 
 static inline void enet_copy_fast(uint8_t *dst, const uint8_t *src, uint32_t n)
@@ -249,6 +258,27 @@ static uint16_t eth_mdio_read(uint32_t eth_base, uint8_t phy, uint8_t reg)
     }
 }
 
+#ifdef PANOMAC_G2
+static uint8_t enet_probe_gmii(uint32_t eth_base, uint8_t *link_out)
+{
+    for (uint8_t phy = 0u; phy <= 1u; phy++) {
+        uint16_t id1 = eth_mdio_read(eth_base, phy, 2u);
+        if (id1 == 0x0141u) {
+            uint16_t bmsr = eth_mdio_read(eth_base, phy, 1u);
+            uint16_t ssr  = eth_mdio_read(eth_base, phy, 0x11u);
+            uint8_t link = ((bmsr != 0xFFFFu && (bmsr & 0x0004u)) ||
+                            (ssr != 0xFFFFu && (ssr & 0x0400u))) ? 1u : 0u;
+            if (link_out)
+                *link_out = link;
+            return (link && ssr != 0xFFFFu && ((ssr >> 14) & 3u) == 2u) ? 1u : 0u;
+        }
+    }
+    if (link_out)
+        *link_out = 0u;
+    return 0u;
+}
+#endif
+
 static enet_state_t *g_active_from_pb(const uint8_t *dce)
 {
     dce = (const uint8_t *)enet_clean_ptr(dce);
@@ -263,6 +293,19 @@ static enet_state_t *g_active_from_pb(const uint8_t *dce)
 static int enet_translate_span(uint32_t log_addr, uint32_t span_bytes,
                                uint32_t dma_stat, uint32_t *phys_out)
 {
+#ifdef PANOMAC_G2
+    (void)dma_stat;
+    uint8_t  mmu_32bit = enet_mmu32();
+    uint32_t a         = mmu_32bit ? log_addr : (log_addr & 0x00FFFFFFu);
+    uint32_t limit     = mmu_32bit ? 0x04000000u : 0x00800000u;
+    if (span_bytes == 0u || (a & 15u) != 0u)
+        return 0;
+    if (a < limit && (a + span_bytes) <= limit) {
+        *phys_out = a;
+        return 1;
+    }
+    return 0;
+#else
     uint32_t vram_32k   = (dma_stat >> 12) & 0x1Fu;
     uint8_t  mmu_active = (uint8_t)((dma_stat >> 17) & 1u);
     uint8_t  mmu_32bit  = (uint8_t)((dma_stat >> 18) & 1u);
@@ -312,6 +355,7 @@ static int enet_translate_span(uint32_t log_addr, uint32_t span_bytes,
         }
     }
     return 0;
+#endif
 }
 
 uint32_t enet_ph_read(enet_state_t *st, uint32_t req_len, uint8_t *dst, uint32_t *a3_adv_out)
@@ -514,6 +558,16 @@ static void enet_update_rx_irq(enet_state_t *st)
 
     uint32_t eth_base = enet_slot_base(st->slot);
     uint32_t ctrl = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN | ETH_CTRL_BE_BUF;
+#ifdef PANOMAC_G2
+    if (st->gmii_en)
+        ctrl |= ETH_CTRL_GMII;
+    if (st->isr_installed && has_ph) {
+        *(volatile uint8_t *)(uintptr_t)(enet_via2_base() + 0x1C00u) = 0x82u; /* IER set CA1 */
+        eth_wr32(eth_base, ETH_REG_CTRL, ctrl | ETH_CTRL_RX_IRQ);
+    } else {
+        eth_wr32(eth_base, ETH_REG_CTRL, ctrl);
+    }
+#else
     if (st->isr_installed && has_ph) {
         *(volatile uint8_t *)(uintptr_t)(enet_rbv_base() + 0x12u) =
             (uint8_t)(0x80u | (1u << (st->slot - 9u)));
@@ -521,6 +575,7 @@ static void enet_update_rx_irq(enet_state_t *st)
     } else {
         eth_wr32(eth_base, ETH_REG_CTRL, ctrl);
     }
+#endif
 }
 
 static void enet_hw_drain_to_sw(enet_state_t *st)
@@ -599,6 +654,17 @@ void enet_rx_isr(enet_state_t *st)
 
 void enet_vbl_poll(enet_state_t *st)
 {
+#ifdef PANOMAC_G2
+    if (st) {
+        uint8_t link = st->link_up;
+        uint8_t gmii = enet_probe_gmii(enet_slot_base(st->slot), &link);
+        if (gmii != st->gmii_en || link != st->link_up) {
+            st->gmii_en = gmii;
+            st->link_up = link;
+            enet_update_rx_irq(st);
+        }
+    }
+#endif
     enet_drain_rx(st);
 }
 
@@ -681,6 +747,22 @@ int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn, void *vbl_fn,
         st->mac[3] = 0x00u;
         st->mac[4] = 0x00u;
         st->mac[5] = 0x01u;
+#ifdef PANOMAC_G2
+        {
+            uint32_t mhi = *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x30u);
+            uint32_t mlo = *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x34u);
+            if (((mhi | mlo) != 0u) && ((mhi & 0x0100u) == 0u)) {
+                st->mac[0] = (uint8_t)(mhi >> 8);
+                st->mac[1] = (uint8_t)(mhi & 0xFFu);
+                st->mac[2] = (uint8_t)(mlo >> 24);
+                st->mac[3] = (uint8_t)(mlo >> 16);
+                st->mac[4] = (uint8_t)(mlo >> 8);
+                st->mac[5] = (uint8_t)(mlo & 0xFFu);
+            } else {
+                st->mac[5] = 0x02u;
+            }
+        }
+#endif
 
         *(enet_state_t **)(dce + 16u) = st;
 
@@ -688,9 +770,19 @@ int16_t enet_driver_open(uint8_t *pb, uint8_t *dce, void *isr_fn, void *vbl_fn,
         uint32_t t0 = sys_time_us();
         while ((sys_time_us() - t0) < 5u) {
         }
-        eth_wr32(eth_base, ETH_REG_CTRL, ETH_CTRL_RX_EN | ETH_CTRL_TX_EN | ETH_CTRL_BE_BUF);
-
+#ifdef PANOMAC_G2
+        uint8_t init_link = 0u;
+        st->gmii_en = enet_probe_gmii(eth_base, &init_link);
+        st->link_up = init_link;
+        uint32_t base_ctrl = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN | ETH_CTRL_BE_BUF |
+                             (st->gmii_en ? ETH_CTRL_GMII : 0u);
+        eth_wr32(eth_base, ETH_REG_CTRL, base_ctrl | ETH_CTRL_LOOPBACK);
         int lb_ok = run_loopback_selftest(st);
+        eth_wr32(eth_base, ETH_REG_CTRL, base_ctrl);
+#else
+        eth_wr32(eth_base, ETH_REG_CTRL, ETH_CTRL_RX_EN | ETH_CTRL_TX_EN | ETH_CTRL_BE_BUF);
+        int lb_ok = run_loopback_selftest(st);
+#endif
         *(volatile uint32_t *)(uintptr_t)(enet_sys_base() + 0x0Cu) = lb_ok ? 0x504D4152u : 0x504D414Fu;
     }
 
@@ -895,8 +987,10 @@ int16_t enet_driver_close(uint8_t *pb, uint8_t *dce)
     if (st) {
         eth_wr32(enet_slot_base(st->slot), ETH_REG_CTRL, 0u);
         if (st->isr_installed) {
+#ifndef PANOMAC_G2
             *(volatile uint8_t *)(uintptr_t)(enet_rbv_base() + 0x12u) =
                 (uint8_t)(1u << (st->slot - 9u));
+#endif
             mac_sint_remove(st->slot_iqe, st->slot);
             st->isr_installed = 0u;
         }

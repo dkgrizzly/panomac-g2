@@ -69,6 +69,9 @@ typedef struct {
     uint32_t         hw_sqrt_cnt;
     uint32_t         hw_base_32;
     uint32_t         hw_base_24;
+    uint8_t          is_040;
+    uint8_t          pad040[3];
+    uint32_t         frame_extra;
 } fpu_ctx_t;
 
 void    fpu_init_ctx(fpu_ctx_t *ctx);

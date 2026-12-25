@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PanoMac G2 50 MHz 2x-SDR DDR2 PHY constraints (DDR2_CLK_MHZ=50 only)
+
+NET "u_ddr2/u_phy/dq_in_r[*]" MAXDELAY = 1.6 ns;
+INST "u_ddr2/u_phy/gen_oe_mux_ff[0].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_oe_mux_ff[1].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_oe_mux_ff[2].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_oe_mux_ff[3].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_dm_mux_ff[0].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_dm_mux_ff[1].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_dm_mux_ff[2].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2/u_phy/gen_dm_mux_ff[3].u_dm_mux_ff" BEL = AFF;

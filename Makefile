@@ -536,6 +536,35 @@ $(BUILD_DIR)/slotA_decl.bin: $(BUILD_DIR)/slotA_primary.bin $(BUILD_DIR)/slotA_s
 
 slotA-decl: $(BUILD_DIR)/slotA_decl.bin
 
+$(BUILD_DIR)/slotB_drvr.elf: $(BUILD_DIR) $(SLOTA_DRVR_SRCS) fw/common/panomac_dbg.h fw/slotA_enet/enet_state.h fw/slotA_enet/slotA_drvr.ld
+	$(M68K_CC) -m68020 -Os -mpcrel -ffreestanding -nostdlib -fno-builtin \
+		-fno-jump-tables -fomit-frame-pointer --param=min-pagesize=0 \
+		-DPANOMAC_UART_DEBUG=$(UART_DEBUG) -DPANOMAC_G2=1 -Wall -Wextra -Werror \
+		-Wl,-T,fw/slotA_enet/slotA_drvr.ld $(SLOTA_DRVR_SRCS) -lgcc -o $@
+	$(M68K_SIZE) $@
+
+$(BUILD_DIR)/slotB_drvr.bin: $(BUILD_DIR)/slotB_drvr.elf
+	$(M68K_OBJCOPY) -O binary -j .text $< $@
+
+$(BUILD_DIR)/slotB_decl.bin: $(BUILD_DIR)/slotA_primary.bin $(BUILD_DIR)/slotA_secondary.bin $(BUILD_DIR)/slotB_drvr.bin tools/mk_decl_rom.py
+	$(PYTHON) tools/mk_decl_rom.py \
+		--board-name "PanoLogic G2 Gigabit Ethernet" \
+		--board-id 0xB100 \
+		--part PANO-G2-ENET \
+		--func-name ENET \
+		--cat 0x0004 \
+		--ctype 0x0001 \
+		--drsw 0x0001 \
+		--drhw 0x0101 \
+		--flags 0x0004 \
+		--minor-len 0x10000 \
+		--primary $(BUILD_DIR)/slotA_primary.bin \
+		--secondary $(BUILD_DIR)/slotA_secondary.bin \
+		--driver $(BUILD_DIR)/slotB_drvr.bin \
+		-o $@
+
+slotB-decl: $(BUILD_DIR)/slotB_decl.bin
+
 $(BUILD_DIR)/slotC_primary.bin: $(BUILD_DIR) fw/slotC_qd/slotC_primary.S
 	$(M68K_AS) -m68020 fw/slotC_qd/slotC_primary.S -o $(BUILD_DIR)/slotC_primary.o
 	$(M68K_OBJCOPY) -O binary -j .text $(BUILD_DIR)/slotC_primary.o $@
@@ -967,6 +996,13 @@ PANOMAC_G2_M1_VERILOG := \
 	rtl/usb/ulpi_usb_host.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
+	rtl/periph/mac_fpu_math.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_8b.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v \
+	rtl/net/mac_sonic.v \
 	rtl/mem/spi_master.v
 
 $(BUILD_DIR)/boot_g2.elf: boot/rom_g2/boot.ld boot/rom_g2/start.S boot/rom_g2/lz4_dec.c boot/rom_g2/boot_main.c | $(BUILD_DIR)
@@ -1054,6 +1090,12 @@ test-easc-unit: | $(BUILD_DIR)
 		rtl/audio/mac_asc.v sim/tb/tb_mac_easc.v
 	$(VVP) $(BUILD_DIR)/tb_mac_easc.vvp
 
+test-sonic-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_sonic.vvp \
+		rtl/net/dp_bram_8x32.v rtl/net/eth_crc32.v rtl/net/eth_crc32_8b.v \
+		rtl/net/eth_mdio.v rtl/net/eth_mac.v rtl/net/mac_sonic.v sim/tb/tb_mac_sonic.v
+	$(VVP) $(BUILD_DIR)/tb_mac_sonic.vvp
+
 test-m3-g2-unit: test-ulpi-dma-unit test-easc-unit test-m7-unit
 
 $(BUILD_DIR)/q800_sim_flash_m3.bin: $(QUADRA_ROM) $(BUILD_DIR)/slotE_decl.bin $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash_g2.py | $(BUILD_DIR)
@@ -1073,6 +1115,106 @@ test-m3-g2-verilator: boot-g2 slotE-decl slotC-decl $(BUILD_DIR)/m6_usb_hd.img $
 	$(BUILD_DIR)/obj_g2_m3/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m3.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m3_g2_640x480.ppm
 
 test-m3-g2: test-m3-g2-unit test-m3-g2-verilator
+
+$(BUILD_DIR)/q800_sim_flash_m4.bin: $(QUADRA_ROM) $(BUILD_DIR)/slotE_decl.bin $(BUILD_DIR)/slotB_decl.bin $(BUILD_DIR)/slotC_decl.bin $(BUILD_DIR)/slotD_decl.bin tools/mk_sim_flash_g2.py | $(BUILD_DIR)
+	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
+	$(PYTHON) tools/mk_sim_flash_g2.py $(QUADRA_ROM) --slotE $(BUILD_DIR)/slotE_decl.bin --slotB $(BUILD_DIR)/slotB_decl.bin --slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin -o $@
+
+test-m4-g2-verilator-sonic: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m4.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/ulpi_usb_model.h sim/verilator/tb_panomac_g2_m4.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m4_sonic
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		-GETH_MODE=0 \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m4_sonic \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m4.cpp
+	$(BUILD_DIR)/obj_g2_m4_sonic/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m4_g2_sonic_640x480.ppm 0
+
+test-m4-g2-verilator-nubus: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m4.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/ulpi_usb_model.h sim/verilator/tb_panomac_g2_m4.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m4_nubus
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		-GETH_MODE=1 \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m4_nubus \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m4.cpp
+	$(BUILD_DIR)/obj_g2_m4_nubus/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m4_g2_nubus_640x480.ppm 1
+
+test-m4-g2: test-sonic-unit test-fpu-unit test-panomath-unit test-panomath-m68k test-fpu-math test-m4-g2-verilator-sonic test-m4-g2-verilator-nubus
+
+BOARD        ?= g2b
+ETH_MODE     ?= SONIC
+DUAL_HEAD    ?= 0
+DDR2_CLK_MHZ ?= 100
+
+ifeq ($(BOARD),g2c)
+  G2_PART := xc6slx100-3-fgg484
+else
+  G2_PART := xc6slx150-2-fgg484
+endif
+
+ifeq ($(ETH_MODE),NUBUS)
+  G2_ETH_PARAM := 1
+else
+  G2_ETH_PARAM := 0
+endif
+
+G2_BUILD_TAG := $(BOARD)_$(ETH_MODE)_d$(DDR2_CLK_MHZ)
+
+G2_SYNTH_VERILOG := \
+	rtl/top/g2_clock_reset.v \
+	rtl/top/g2_video_clkgen.v \
+	rtl/top/g2_audio_clkgen.v \
+	rtl/mem/ddr2_phy_s6.v \
+	rtl/mem/ddr2_ctrl.v \
+	$(PANOMAC_G2_M1_VERILOG) \
+	rtl/top/panomac_g2_top.v
+
+panomac-g2-prep: boot-g2 constraints/panomac_g2.ucf
+	@mkdir -p $(BUILD_DIR)/xst/projnav.tmp
+	@rm -f $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).xst
+	@for f in $(TG68K_VHDL_SRCS); do echo "vhdl work \"../$$f\"" >> $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj; done
+	@for f in $(G2_SYNTH_VERILOG); do echo "verilog work \"../$$f\"" >> $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj; done
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g2_$(G2_BUILD_TAG).prj -ifmt mixed -ofn panomac_g2_$(G2_BUILD_TAG) -ofmt NGC -p $(G2_PART) -top panomac_g2_top -opt_mode Speed -opt_level 2 -use_new_parser yes -fsm_extract NO -generics {BOOT_INIT_HEX=\"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex\" ETH_MODE=$(G2_ETH_PARAM) DUAL_HEAD=$(DUAL_HEAD) DDR2_CLK_MHZ=$(DDR2_CLK_MHZ)}\n" > $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).xst
+
+G2_UCF_ARGS := -uc ../constraints/panomac_g2.ucf $(if $(filter 50,$(DDR2_CLK_MHZ)),-uc ../constraints/panomac_g2_d50.ucf,)
+
+panomac-g2-ise:
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	xst -ifn panomac_g2_$(G2_BUILD_TAG).xst -ofn panomac_g2_$(G2_BUILD_TAG).syr && \
+	ngdbuild -p $(G2_PART) $(G2_UCF_ARGS) panomac_g2_$(G2_BUILD_TAG).ngc panomac_g2_$(G2_BUILD_TAG).ngd && \
+	map -p $(G2_PART) -pr b -ol high -w -o panomac_g2_$(G2_BUILD_TAG)_map.ncd panomac_g2_$(G2_BUILD_TAG).ngd panomac_g2_$(G2_BUILD_TAG).pcf && \
+	par -ol high -w panomac_g2_$(G2_BUILD_TAG)_map.ncd panomac_g2_$(G2_BUILD_TAG).ncd panomac_g2_$(G2_BUILD_TAG).pcf && \
+	trce -v 3 -n 5 -fastpaths panomac_g2_$(G2_BUILD_TAG).ncd panomac_g2_$(G2_BUILD_TAG).pcf -o panomac_g2_$(G2_BUILD_TAG).twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g ConfigRate:26 -g Compress panomac_g2_$(G2_BUILD_TAG).ncd panomac_g2_$(G2_BUILD_TAG).bit panomac_g2_$(G2_BUILD_TAG).pcf && \
+	$(PYTHON) ../tools/bit2bin.py panomac_g2_$(G2_BUILD_TAG).bit -o panomac_g2_$(G2_BUILD_TAG).bin
+	@grep -E "Timing errors:|0 errors|ERROR" $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).twr | head -n 10 || true
+
+panomac-g2-bit: panomac-g2-prep panomac-g2-ise
+
+panomac-g2-images: slotE-decl slotB-decl slotC-decl slotD-decl $(QUADRA_ROM) tools/pack_panomac_g2.py
+	$(PYTHON) tools/pack_panomac_g2.py --board g2b --rom $(QUADRA_ROM) \
+		--slotE $(BUILD_DIR)/slotE_decl.bin --slotB $(BUILD_DIR)/slotB_decl.bin \
+		--slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin \
+		$(if $(wildcard $(BUILD_DIR)/panomac_g2_g2b_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin),--bit $(BUILD_DIR)/panomac_g2_g2b_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin,) \
+		-o $(BUILD_DIR)/panomac_g2b_multiboot.bin
+	$(PYTHON) tools/pack_panomac_g2.py --board g2c --rom $(QUADRA_ROM) \
+		--slotE $(BUILD_DIR)/slotE_decl.bin --slotB $(BUILD_DIR)/slotB_decl.bin \
+		--slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin \
+		$(if $(wildcard $(BUILD_DIR)/panomac_g2_g2c_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin),--bit $(BUILD_DIR)/panomac_g2_g2c_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin,) \
+		-o $(BUILD_DIR)/panomac_g2c_multiboot.bin
+	$(PYTHON) tools/pack_panomac_g2.py --board g2b --standalone --rom $(QUADRA_ROM) \
+		--slotE $(BUILD_DIR)/slotE_decl.bin --slotB $(BUILD_DIR)/slotB_decl.bin \
+		--slotC $(BUILD_DIR)/slotC_decl.bin --slotD $(BUILD_DIR)/slotD_decl.bin \
+		$(if $(wildcard $(BUILD_DIR)/panomac_g2_g2b_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin),--bit $(BUILD_DIR)/panomac_g2_g2b_$(ETH_MODE)_d$(DDR2_CLK_MHZ).bin,) \
+		-o $(BUILD_DIR)/panomac_g2_standalone.bin
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

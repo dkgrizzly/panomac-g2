@@ -115,7 +115,7 @@ module g2_clock_reset (
         .CLKIN    (osc_ibuf)
     );
 
-    BUFG u_bufg_125    (.I(c125_raw),    .O(clk_125));
+    assign clk_125 = c125_raw; // Directly feeds u_txclk_mux.I1 (saves 1 BUFG for pairing)
     BUFG u_bufg_100    (.I(c100_raw),    .O(clk_100));
     BUFG u_bufg_100_90 (.I(c100_90_raw), .O(clk_100_90));
     BUFG u_bufg_50     (.I(c50_raw),     .O(clk_50));

@@ -152,6 +152,7 @@ int16_t fpu_driver_open(void *pb_ptr, void *dce_ptr, void *tramp_fn, void *vbl_f
     if (tramp_fn)
         fpu_install(&st->ctx, fpu_clean_ptr(tramp_fn));
 
+    st->ctx.is_040     = (*(volatile uint8_t *)0x012Fu >= 4u) ? 1u : 0u; /* CPUFlag >= 68040 */
     st->ctx.slot       = slot;
     st->ctx.hw_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
     st->ctx.hw_base_24 = ((uint32_t)slot << 20);
@@ -180,6 +181,7 @@ int16_t fpu_driver_open(void *pb_ptr, void *dce_ptr, void *tramp_fn, void *vbl_f
         }
     }
 
+    *(volatile uint16_t *)0x0B22u |= 0x1000u; /* HwCfgFlags: FPU present */
     *(volatile uint32_t *)(uintptr_t)(fpu_sys_base() + 0x0Cu) = PMDO_MAGIC;
     st->open_ok = 1u;
     return ERR_NO_ERR;

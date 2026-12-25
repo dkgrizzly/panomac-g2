@@ -27,6 +27,7 @@ typedef struct {
     uint8_t   slot;
     uint8_t   general_mode;
     uint8_t   link_up;
+    uint8_t   gmii_en;
     uint8_t   vbl_installed;
     uint8_t   isr_installed;
     uint8_t   in_rx_poll;

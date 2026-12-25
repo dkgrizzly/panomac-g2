@@ -13,6 +13,7 @@ from pack_fw import lz4_compress_block  # noqa: E402
 PMRM_MAGIC = 0x504D524D      # "PMRM"
 PMDR_MAGIC = 0x504D4452      # "PMDR"
 PMDR_EXT_SLOTC = 0x504D4331  # "PMC1"
+PMDR_EXT_G2 = 0x504D4732     # "PMG2" (Slot $E, $B, $C, $D)
 PMRD_MAGIC = 0x504D5244      # "PMRD"
 ROM_OFFSET = 0x100000
 DECL_OFFSET = 0x1B0000
@@ -34,7 +35,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Pack Quadra 800 ROM into G2 sim SPI flash image.")
     ap.add_argument("input", help="Input raw Quadra 800 ROM binary (1 MB)")
     ap.add_argument("--slotE", default=None, help="Optional Slot $E (.PanoUSB) Decl ROM binary")
+    ap.add_argument("--slotB", default=None, help="Optional Slot $B (.ENET) Decl ROM binary")
     ap.add_argument("--slotC", default=None, help="Optional Slot $C (.PanoQD) Decl ROM binary")
+    ap.add_argument("--slotD", default=None, help="Optional Slot $D (.PanoFPU) Decl ROM binary")
     ap.add_argument("--romdisk", default=None, help="Optional HFS ROMDisk image (packed as PMRD at 0x200000)")
     ap.add_argument("-o", "--output", required=True, help="Output SPI flash binary")
     args = ap.parse_args()
@@ -80,42 +83,40 @@ def main() -> int:
     image[ROM_OFFSET : ROM_OFFSET + len(hdr)] = hdr
     image[ROM_OFFSET + len(hdr) : ROM_OFFSET + total_payload] = comp
 
-    if args.slotE or args.slotC:
-        se_raw = b""
-        se_comp = b""
-        se_pad = b""
-        se_sum = 0
-        if args.slotE:
-            se_raw = open(args.slotE, "rb").read()
-            if len(se_raw) == 0 or (len(se_raw) % 4) != 0 or len(se_raw) > 65536:
-                print(f"ERROR: {args.slotE} size {len(se_raw)} must be 4..65536 and multiple of 4", file=sys.stderr)
-                return 1
-            se_comp = lz4_compress_block(se_raw)
-            se_pad = se_comp + b"\x00" * ((4 - len(se_comp) % 4) % 4)
-            se_sum = word_sum_be(se_raw)
+    if args.slotE or args.slotB or args.slotC or args.slotD:
+        def pack_slot(path, label):
+            if not path:
+                return 0, 0, 0, b""
+            raw_d = open(path, "rb").read()
+            if len(raw_d) == 0 or (len(raw_d) % 4) != 0 or len(raw_d) > 65536:
+                raise SystemExit(f"ERROR: {path} size {len(raw_d)} must be 4..65536 and multiple of 4")
+            comp_d = lz4_compress_block(raw_d)
+            pad_d = comp_d + b"\x00" * ((4 - len(comp_d) % 4) % 4)
+            print(f"Packed {label} {path}: raw={len(raw_d)} B -> lz4={len(comp_d)} B")
+            return len(raw_d), len(comp_d), word_sum_be(raw_d), pad_d
 
-        sc_blob = b""
-        ext_magic = 0
-        if args.slotC:
-            sc = open(args.slotC, "rb").read()
-            if len(sc) == 0 or (len(sc) % 4) != 0 or len(sc) > 65536:
-                print(f"ERROR: {args.slotC} size {len(sc)} must be 4..65536 and multiple of 4", file=sys.stderr)
-                return 1
-            sc_comp = lz4_compress_block(sc)
-            sc_pad = sc_comp + b"\x00" * ((4 - len(sc_comp) % 4) % 4)
-            sc_hdr = struct.pack(">III", len(sc), len(sc_comp), word_sum_be(sc))
-            sc_blob = sc_hdr + sc_pad
-            ext_magic = PMDR_EXT_SLOTC
-            print(f"Packed Slot $C {args.slotC}: raw={len(sc)} B -> lz4={len(sc_comp)} B")
+        se_raw, se_len, se_sum, se_pad = pack_slot(args.slotE, "Slot $E")
+        sb_raw, sb_len, sb_sum, sb_pad = pack_slot(args.slotB, "Slot $B")
+        sc_raw, sc_len, sc_sum, sc_pad = pack_slot(args.slotC, "Slot $C")
+        sd_raw, sd_len, sd_sum, sd_pad = pack_slot(args.slotD, "Slot $D")
 
-        pmdr_hdr = struct.pack(">IIIIIIII", PMDR_MAGIC, len(se_raw), len(se_comp), se_sum, 0, 0, 0, ext_magic)
-        decl_blob = pmdr_hdr + se_pad + sc_blob
+        use_g2 = bool(args.slotB or args.slotD)
+        if use_g2:
+            ext_magic = PMDR_EXT_G2
+            sc_blob = struct.pack(">III", sc_raw, sc_len, sc_sum) + sc_pad
+            sd_blob = struct.pack(">III", sd_raw, sd_len, sd_sum) + sd_pad
+            pmdr_hdr = struct.pack(">IIIIIIII", PMDR_MAGIC, se_raw, se_len, se_sum, sb_raw, sb_len, sb_sum, ext_magic)
+            decl_blob = pmdr_hdr + se_pad + sb_pad + sc_blob + sd_blob
+        else:
+            sc_blob = (struct.pack(">III", sc_raw, sc_len, sc_sum) + sc_pad) if args.slotC else b""
+            ext_magic = PMDR_EXT_SLOTC if args.slotC else 0
+            pmdr_hdr = struct.pack(">IIIIIIII", PMDR_MAGIC, se_raw, se_len, se_sum, 0, 0, 0, ext_magic)
+            decl_blob = pmdr_hdr + se_pad + sc_blob
+
         if len(decl_blob) > MAX_DECL_REGION:
             print(f"ERROR: Decl ROM container {len(decl_blob)} B > {MAX_DECL_REGION} B", file=sys.stderr)
             return 1
         image[DECL_OFFSET : DECL_OFFSET + len(decl_blob)] = decl_blob
-        if args.slotE:
-            print(f"Packed Slot $E {args.slotE}: raw={len(se_raw)} B -> lz4={len(se_comp)} B at 0x{DECL_OFFSET:06X}")
 
     if rd_blob:
         image[ROMDISK_OFFSET : ROMDISK_OFFSET + len(rd_blob)] = rd_blob

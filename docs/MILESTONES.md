@@ -12,7 +12,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M1** | `TG68K.C` 68040 ISA, 68040 MMU Stub, Q800 `VIA1`/`VIA2`/`SCC`/`ESP`/`SWIM2` & `quadra800.rom` Verilator Boot | **Complete** |
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
-| **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Planned** |
+| **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Complete** |
 | **M5** | Stretch Goals: Pipelined Clean-Room 68040 Core, HW Table-Walking MMU, HW FPU & `DUAL_HEAD=1` Extended Desktop | **Stretch Goal** |
 
 ---
@@ -62,10 +62,19 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
   - Real System 7.1 (`macos71_Install.img`, 280M cycles, pre-CSPLIT fix): booted through startup chime and Happy Mac to the 8bpp `640x480` color "Welcome to Macintosh." screen (`rd_sec=347`, `wr_sec=1`, `dma=1`, `chime=1`, `frames=333`, `mirror_errs=0`, `black_errs=0`, `mouse_moved=1`; `kbd_rep=0 mouse_rep=0` prior to the CSPLIT fix). Reaching Finder Desktop / System 7.5.5 / Mac OS 8.1 requires longer simulation budgets or G2B hardware bring-up in M4.
 
 ## M4 — Build-Time `ETH_MODE=SONIC|NUBUS`, `.PanoFPU` 68040 & ISE Timing Closure
-- Implement Quadra 800 `DP83932` `SONIC` (`$50F0_A000`, `32-bit` DMA, PROM) and Slot `$B` `.ENET` with Marvell `88E1119R` `100/1000` GMII/MII auto-negotiation under `ETH_MODE=SONIC|NUBUS`.
-- Upgrade Slot `$D` `.PanoFPU` and `PanoMath` for 68040 Line-F frames.
-- Package `pano_ldr` MultiBoot flash images for G2B (`16 MB`) and G2C (`8 MB`) plus optional standalone raw images.
-- **Verification:** Full Verilator regression + Xilinx ISE 14.7 `0` timing errors on both `BOARD=g2b` (`XC6SLX150-2`) and `BOARD=g2c` (`XC6SLX100-3`).
+- Implemented Quadra 800 `DP83932` `SONIC` (`$50F0_A000`, `rtl/net/mac_sonic.v`, 16/32-bit regs, 3-phase AHB-Lite master, Marvell `88E1119R` MDIO poll for `100/1000` GMII switching, 16×48 CAM, RRA, multi-fragment TDA, RDA writeback, L1 WCB drain + 11-bit snoop inv) and XOR-0xFF Ethernet PROM (`$50F0_8000`) under `ETH_MODE=SONIC` (`0`).
+- Updated `rtl/net/eth_mac.v` (`MEM_ADDR_W=27`, `L1_IDX_W=11`, `ETH_CTRL[6]` loopback, parallel DDP checksum compare for `125 MHz` `eth_rxc`) and NuBus Slot `$B` `.ENET` (`fw/slotA_enet/enet_mac.c`, flat 64 MB DMA, Q800 `VIA2` IER, `SYS_MAC_HI/LO` station MAC, `88E1119R` GMII auto-detect) under `ETH_MODE=NUBUS` (`1`).
+- Updated Slot `$D` `.PanoFPU` and `PanoMath` (`fw/slotD_fpu/*`) for 68040 Line-F frames (`is_040`, `frame_extra` offset `1286`, 4-byte `FSAVE`/`FRESTORE`, `_BlockMove` I-cache flush, Format `$2/$3` 12-byte stack frames, `HwCfgFlags |= 0x1000`).
+- Added `rtl/top/panomac_g2_top.v`, `constraints/panomac_g2_d50.ucf`, and `tools/pack_panomac_g2.py` (`pano_ldr` MultiBoot `16 MB` G2B / `8 MB` G2C + `8 MB` standalone @ `0x5B0000`). Closed Spartan-6 IOB routing & timing via replicated per-bank `posedge clk_100` DDR2 pre-stage, shared `(clk_100_90_n, clk_100_90)` `IDDR2`/`ODDR2` clocking, `25.000 MHz` `TG68K.C` SoC clock (`1:4` with `100 MHz` DDR2), and deskewed `DCM_SP u_dcm_ulpi` (`PHASE_SHIFT=8`).
+- **Verification:**
+  - Unit & host tests: `test-m0-unit` (`tb_ddr2_ctrl` 50, 100@4.5 ns, 100@2.0 ns, `tb_mac_l1_cache`), `test-tg68k-040`, `test-m1-g2-unit`, `test-m2-g2-unit`, `test-m3-g2-unit`, `test-sonic-unit` (`wcb=3 inv=22 gmii_switch=OK loopback_len=60`), `test-m8-unit` (`tb_slotA_eth`), `test-fpu-math`, `test-fpu-unit`, `test-panomath-unit`, `test-panomath-m68k`: **PASS**.
+  - Compliance: `check-decl-roms` (37 files), `check-licenses` (138 files), `check-privacy` (198 files), `check_rom.py`: **PASS**.
+  - Verilator M4 (`tb_panomac_g2_m4`): `SONIC` **PASS** (`slote=1 slotb=0 slotc=1 slotd=1 sonic_prom=1 mdio_reads=41115 chime=1 frames=125 mirror_errs=0 black_errs=0 eth_rst_dropped=0`) and `NUBUS` **PASS** (`slote=1 slotb=1 slotc=1 slotd=1 pma1=1 sonic_sr=0 chime=1 frames=142 mirror_errs=0 black_errs=0 eth_rst_dropped=0`).
+  - Xilinx ISE 14.7 (**`Timing errors: 0  Score: 0  (Setup/Max: 0, Hold: 0)`**, 0 DRC errors on all 3 targets):
+    - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,432,440 B`, `12,725` FFs (`6%`), `23,477` LUTs (`25%`), `8,291` slices (`35%`); `clk_25=37.736 ns (26.5 MHz)`, `clk_100=8.535 ns`, `clk_100_90=8.358 ns`, `eth_rxc=7.069 ns`, `clk_125=7.996 ns`, `ulpi_clk0_raw=12.628 ns`, `USB_ULPI_IN: +1.031/+0.867 ns`, `USB_ULPI_OUT: 6.053 ns`.
+    - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `2,956,310 B`, `12,735` FFs (`10%`), `23,386` LUTs (`36%`), `8,199` slices (`51%`); `clk_25=37.456 ns (26.7 MHz)`, `clk_100=8.908 ns`, `clk_100_90=4.628 ns`, `eth_rxc=6.970 ns`, `clk_125=6.668 ns`, `ulpi_clk0_raw=12.291 ns`, `USB_ULPI_IN: 8.311 ns`, `USB_ULPI_OUT: 5.135 ns`.
+    - `g2b NUBUS d100` (`xc6slx150-2-fgg484`): `3,461,098 B`, `10,686` FFs (`5%`), `20,972` LUTs (`22%`), `7,568` slices (`32%`); `clk_25=35.558 ns (28.1 MHz)`, `clk_100=9.517 ns`, `clk_100_90=7.196 ns`, `eth_rxc=6.862 ns`, `clk_125=7.436 ns`, `ulpi_clk0_raw=12.278 ns`, `USB_ULPI_IN: 10.016 ns`, `USB_ULPI_OUT: 6.053 ns`.
+  - Flash images packed via `make panomac-g2-images`: `panomac_g2b_multiboot.bin` (`16 MB`), `panomac_g2c_multiboot.bin` (`8 MB`), and `panomac_g2_standalone.bin` (`8 MB`).
 
 ## M5 — Stretch Goals
 1. **Clean-Room Pipelined 68040 Core:** Native 32-bit core plugging directly into the 32-bit L1 cache bus.

@@ -21,11 +21,12 @@
   - **CRITICAL ERRATA:** Gateware **MUST hold `eth_rst_n` (`R11`) continuously HIGH (`1'b1`)** across all soft resets and boots, or `Y13` stops oscillating and freezes the FPGA. Reset the PHY via MDIO `BMCR[15]` only.
 - **`g2_clock_reset.v` (`PLL_BASE #0`, VCO = `1000 MHz`):**
   - `clk_125` (`125 MHz`): GMII TX / PHY reference.
-  - `clk_100` / `clk_100_90` (`100 MHz`, `0 deg` / `90 deg`): DDR2 PHY & `100 MHz` DDR2 controller.
-  - `clk_50` (`50 MHz`): SoC / 68040 / L1 Cache / AHB-Lite interconnect (`40-50 MHz` SoC target, synchronous `2:1` phase-locked with `clk_100`).
-  - `clk_25` (`25 MHz`): drives `g2_audio_clkgen.v` (`12.288 MHz` / `11.290 MHz`) and auxiliary timers.
+  - `clk_100` / `clk_100_90` (`100 MHz`, `0 deg` / `90 deg`): DDR2 PHY & `100 MHz` DDR2 controller. `IDDR2` and `ODDR2` on shared DQ pads share `(clk_100_90_n, clk_100_90)` with a replicated per-bank `posedge clk_100` pre-stage (clearing Spartan-6 IOB `PINFEED` and `.SR` timing rules).
+  - `clk_50` (`50 MHz`): `50 MHz` DDR2 fallback (`DDR2_CLK_MHZ=50`) and video/ULPI reset sequencing; M5 pipelined 68040 core targets `50 MHz`.
+  - `clk_25` (`25 MHz`): SoC / `TG68K.C` 68040 / L1 Cache / AHB-Lite interconnect (`DDR2_CLK_MHZ=100`, synchronous `1:4` phase-locked with `clk_100`), plus `g2_audio_clkgen.v` (`12.288 MHz` / `11.290 MHz`) and auxiliary timers.
 - **`g2_clock_reset.v` (`PLL_BASE #1`, VCO = `600 MHz`):**
   - `clk_24` (`24.000 MHz`): exact `USB2514` hub clock via `ODDR2` on `uhub_clkin` (`W12`).
+- **`panomac_g2_top.v` (`DCM_SP u_dcm_ulpi`):** Zero-delay deskewed `60 MHz` ULPI PHY clock (`PHASE_SHIFT=8`, centering `USB_ULPI_IN` setup/hold margins with `>5 ns` `USB_ULPI_OUT` slack).
 - **`g2_video_clkgen.v` (`DCM_CLKGEN` + `DCM_SP`):** Dynamic `25-148.5 MHz` pixel clock (`pix_clk`, `pix_clk_90`). One synthesizer is used when `DUAL_HEAD=0`; two when `DUAL_HEAD=1`.
 
 ---
@@ -81,8 +82,8 @@ Two Micron `MT47H32M16NF-25E` (`512 Mbit` each) chips across Bank 3 (`DDR2A`, `D
 | Golden `pano_ldr` + MultiBoot hdr | `0x000000 - 0x47FFFF` (protected) | `0x000000 - 0x27FFFF` / `0x37FFFF` (protected) |
 | PanoMac G2 FPGA Bitstream | `0x480000 - 0x8BFFFF` | `0x280000 - 0x5AFFFF` (or `0x380000+` under stock golden) |
 | **Factory Data / Station MAC** | **`0x8C0000 - 0x8FFFFF` (LOCKED)** | **`0x6B0000 - 0x6CFFFF` (LOCKED)** |
-| Packed ROM (`PMRM`), DeclROMs (`PMDR`), PTCF & PRAM | `0x900000 - 0x97FFFF` | `0x5B0000 - 0x6AFFFF` |
-| Optional Compressed `PMRD` ROMDisk | `0x980000 - 0xFBFFFF` (`6.25 MB`) | `0x6D0000 - 0x7EFFFF` (`1.125 MB`, optional) |
+| Packed ROM (`PMRM`), DeclROMs (`PMDR`), PTCF & PRAM | `0x900000 - 0x9FFFFF` | `0x5B0000 - 0x6AFFFF` |
+| Optional Compressed `PMRD` ROMDisk | `0xA00000 - 0xFBFFFF` (`5.75 MB`) | `0x6D0000 - 0x7EFFFF` (`1.125 MB`, optional) |
 | **`pano_ldr` Settings (Last Sector)** | **`0xFC0000 - 0xFFFFFF` (LOCKED)** | **`0x7F0000 - 0x7FFFFF` (LOCKED)** |
 
-Standalone raw-flash (`0x000000`) image packing is also supported as an optional build target.
+Standalone raw-flash (`0x000000`, `8 MB`, ROM `@0x5B0000`, DeclROMs `@0x650000`, optional ROMDisk `@0x6D0000`) image packing is also supported as an optional build target.

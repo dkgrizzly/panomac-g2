@@ -8,7 +8,8 @@
 
 module mac_q800_io_stubs #(
     parameter integer SIM_FAST_TICK = 0,
-    parameter integer CPU_CLK_MHZ   = 50
+    parameter integer CPU_CLK_MHZ   = 50,
+    parameter integer ETH_MODE      = 0  // 0=SONIC, 1=NuBus .ENET (hide onboard SONIC)
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -75,17 +76,28 @@ module mac_q800_io_stubs #(
 
     function [7:0] prom_byte;
         input [2:0] idx;
+        reg [7:0] b0, b1, b2, b3, b4, b5;
         begin
-            case (idx)
-                3'd0:    prom_byte = bitrev8(mac_addr[47:40]);
-                3'd1:    prom_byte = bitrev8(mac_addr[39:32]);
-                3'd2:    prom_byte = bitrev8(mac_addr[31:24]);
-                3'd3:    prom_byte = bitrev8(mac_addr[23:16]);
-                3'd4:    prom_byte = bitrev8(mac_addr[15:8]);
-                3'd5:    prom_byte = bitrev8(mac_addr[7:0]);
-                3'd6:    prom_byte = 8'hFF;
-                default: prom_byte = 8'hFF;
-            endcase
+            b0 = bitrev8(mac_addr[47:40]);
+            b1 = bitrev8(mac_addr[39:32]);
+            b2 = bitrev8(mac_addr[31:24]);
+            b3 = bitrev8(mac_addr[23:16]);
+            b4 = bitrev8(mac_addr[15:8]);
+            b5 = bitrev8(mac_addr[7:0]);
+            if (ETH_MODE != 0) begin
+                prom_byte = 8'hFF; // Fail ROM CheckPROM so onboard SONIC stays disabled
+            end else begin
+                case (idx)
+                    3'd0:    prom_byte = b0;
+                    3'd1:    prom_byte = b1;
+                    3'd2:    prom_byte = b2;
+                    3'd3:    prom_byte = b3;
+                    3'd4:    prom_byte = b4;
+                    3'd5:    prom_byte = b5;
+                    3'd6:    prom_byte = 8'h00;
+                    default: prom_byte = 8'hFF ^ (b0 ^ b1 ^ b2 ^ b3 ^ b4 ^ b5);
+                endcase
+            end
         end
     endfunction
 
@@ -111,11 +123,15 @@ module mac_q800_io_stubs #(
             rd_byte = prom_byte(addr[2:0]);
             rd_word = {rd_byte, rd_byte};
         end else if (sel_sonic) begin
-            case (sonic_reg)
-                6'h00:   rd_word = sonic_cr;
-                6'h28:   rd_word = 16'h0004; // DP83932 silicon revision
-                default: rd_word = 16'h0000;
-            endcase
+            if (ETH_MODE != 0) begin
+                rd_word = 16'h0000;
+            end else begin
+                case (sonic_reg)
+                    6'h00:   rd_word = sonic_cr;
+                    6'h28:   rd_word = 16'h0004; // DP83932 silicon revision
+                    default: rd_word = 16'h0000;
+                endcase
+            end
         end else if (sel_scc) begin
             if (addr[2]) begin
                 rd_byte = 8'h00;

@@ -43,6 +43,9 @@ fpu_fline_trampoline:
      * Entry stack: 0(sp)=ctx, 4(sp)=sr, 6(sp)=pc, 10(sp)=fmt_vec
      * After movem: 20(sp)=ctx, 24(sp)=sr, 26(sp)=pc, 30(sp)=fmt_vec */
     movem.l %d0-%d2/%a0-%a1, -(%sp)
+    move.w  30(%sp), %d0
+    andi.w  #0xF000, %d0
+    bne.w   fpu_slow_path           /* 68040 Format $2/$3 frame -> slow path */
     movea.l 20(%sp), %a0            /* a0 = ctx */
     movea.l 26(%sp), %a1            /* a1 = pc */
     move.w  (%a1), %d0              /* d0.w = op1 */
@@ -310,8 +313,17 @@ fpu_slow_path:
     move.w  (%sp)+, %d0             /* sr */
     move.w  %d0, 72(%a6)            /* frame.sr */
     move.l  (%sp)+, 64(%a6)         /* frame.pc */
-    move.w  (%sp)+, 74(%a6)         /* frame.fmt_vec */
-    move.l  %sp, 68(%a6)            /* frame.orig_ssp (after 8B frame) */
+    move.w  (%sp)+, %d0             /* fmt_vec */
+    move.w  %d0, 74(%a6)            /* frame.fmt_vec */
+    andi.w  #0xF000, %d0
+    cmpi.w  #0x2000, %d0            /* 68040 Format $2 (12-byte) */
+    beq.s   0f
+    cmpi.w  #0x3000, %d0            /* 68040 Format $3 (12-byte) */
+    bne.s   9f
+0:
+    move.l  (%sp)+, 1286(%a6)       /* save extra 4-byte EA word */
+9:
+    move.l  %sp, 68(%a6)            /* frame.orig_ssp (after 8B/12B frame) */
     btst    #13, %d0
     bne.s   1f
     movec   %usp, %a0
@@ -336,6 +348,15 @@ fpu_slow_path:
 3:
     movea.l 60(%a6), %a1            /* updated SSP */
 4:
+    move.w  74(%a6), %d0
+    andi.w  #0xF000, %d0
+    cmpi.w  #0x2000, %d0
+    beq.s   5f
+    cmpi.w  #0x3000, %d0
+    bne.s   6f
+5:
+    move.l  1286(%a6), -(%a1)       /* restore 68040 Format $2/$3 extra longword */
+6:
     move.w  74(%a6), -(%a1)
     move.l  64(%a6), -(%a1)
     move.w  72(%a6), -(%a1)
@@ -345,6 +366,15 @@ fpu_slow_path:
     rte
 fpu_passthrough:
     movea.l 68(%a6), %a1            /* orig_ssp */
+    move.w  74(%a6), %d0
+    andi.w  #0xF000, %d0
+    cmpi.w  #0x2000, %d0
+    beq.s   7f
+    cmpi.w  #0x3000, %d0
+    bne.s   8f
+7:
+    move.l  1286(%a6), -(%a1)
+8:
     move.w  74(%a6), -(%a1)
     move.l  64(%a6), -(%a1)
     move.w  72(%a6), -(%a1)

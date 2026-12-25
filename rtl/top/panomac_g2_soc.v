@@ -72,6 +72,29 @@ module panomac_g2_soc #(
     output wire                  audio_dacdat,
     output wire                  audio_adclrc,
 
+    // Display Encoder & DDC I2C (CH7301C 0x76/0x75 & VGA DDC)
+    inout  wire                  enc_scl,
+    inout  wire                  enc_sda,
+    inout  wire                  vga_scl,
+    inout  wire                  vga_sda,
+
+    // Gigabit GMII/MII Ethernet PHY (Marvell 88E1119R; eth_rst_n held HIGH)
+    inout  wire                  eth_mdio,
+    output wire                  eth_mdc,
+    input  wire [7:0]            eth_rxd,
+    input  wire                  eth_rxdv,
+    input  wire                  eth_rxc,
+    input  wire                  eth_rxer,
+    output wire                  eth_txer,
+    input  wire                  eth_txc,
+    output wire                  eth_txen,
+    output wire [7:0]            eth_txd,
+    input  wire                  eth_gtx_clk_in,
+    output wire                  eth_gtx_clk_out,
+    input  wire                  eth_col,
+    input  wire                  eth_crs,
+    input  wire                  eth_int_n,
+
     // External ULPI USB 2.0 Host PHY (SMSC USB3300 @ 60 MHz, Slot $E)
     input  wire                  ulpi_clk,
     input  wire                  ulpi_dir,
@@ -87,6 +110,17 @@ module panomac_g2_soc #(
     output wire                  sim_audio_scl_oe_n,
     input  wire                  sim_audio_sda_i,
     output wire                  sim_audio_sda_oe_n,
+    input  wire                  sim_mdio_i,
+    output wire                  sim_mdio_o,
+    output wire                  sim_mdio_oe,
+    input  wire                  sim_enc_scl_i,
+    output wire                  sim_enc_scl_oe_n,
+    input  wire                  sim_enc_sda_i,
+    output wire                  sim_enc_sda_oe_n,
+    input  wire                  sim_vga_scl_i,
+    output wire                  sim_vga_scl_oe_n,
+    input  wire                  sim_vga_sda_i,
+    output wire                  sim_vga_sda_oe_n,
 `endif
 
     // Dual Chrontel CH7301C DVI/HDMI Outputs (mirrored when DUAL_HEAD=0)
@@ -136,7 +170,10 @@ module panomac_g2_soc #(
     output wire signed [15:0]    dbg_asc_pcm_l,
     output wire signed [15:0]    dbg_asc_pcm_r,
     output wire                  dbg_asc_sample_tick,
-    output wire                  dbg_usb_dma_busy
+    output wire                  dbg_usb_dma_busy,
+    output wire                  dbg_sonic_irq,
+    output wire                  dbg_eth_irq,
+    output wire                  dbg_fpu_busy
 );
 
     // G2 Rev B/C: Marvell 88E1119R CLK125 feeds Y13; NEVER assert eth_rst_n low.
@@ -166,6 +203,59 @@ module panomac_g2_soc #(
     reg        pram_clear_dirty   = 1'b0;
     wire [7:0] pram_mmio_rdata;
     wire       pram_dirty;
+
+    // Factory MAC override written by boot_main.c (+0x30/+0x34)
+    reg        reg_mac_set        = 1'b0;
+    reg [47:0] reg_mac_addr       = 48'h02504D000002;
+    wire [47:0] eff_mac_addr      = reg_mac_set ? reg_mac_addr : mac_addr;
+
+    // Open-drain bit-bang I2C for CH7301C (enc_scl/sda) and VGA DDC (vga_scl/sda)
+    reg        vga_scl_oe_n       = 1'b1;
+    reg        vga_sda_oe_n       = 1'b1;
+    reg        enc_scl_oe_n       = 1'b1;
+    reg        enc_sda_oe_n       = 1'b1;
+    wire       vga_scl_i, vga_sda_i, enc_scl_i, enc_sda_i;
+`ifdef VERILATOR
+    assign vga_scl          = 1'b0;
+    assign vga_sda          = 1'b0;
+    assign enc_scl          = 1'b0;
+    assign enc_sda          = 1'b0;
+    assign vga_scl_i        = sim_vga_scl_i;
+    assign vga_sda_i        = sim_vga_sda_i;
+    assign enc_scl_i        = sim_enc_scl_i;
+    assign enc_sda_i        = sim_enc_sda_i;
+    assign sim_vga_scl_oe_n = vga_scl_oe_n;
+    assign sim_vga_sda_oe_n = vga_sda_oe_n;
+    assign sim_enc_scl_oe_n = enc_scl_oe_n;
+    assign sim_enc_sda_oe_n = enc_sda_oe_n;
+`elsif SIMULATION
+    assign vga_scl   = vga_scl_oe_n ? 1'bz : 1'b0;
+    assign vga_sda   = vga_sda_oe_n ? 1'bz : 1'b0;
+    assign enc_scl   = enc_scl_oe_n ? 1'bz : 1'b0;
+    assign enc_sda   = enc_sda_oe_n ? 1'bz : 1'b0;
+    assign vga_scl_i = vga_scl;
+    assign vga_sda_i = vga_sda;
+    assign enc_scl_i = enc_scl;
+    assign enc_sda_i = enc_sda;
+`else
+    IOBUF u_iobuf_vga_scl (.I(1'b0), .O(vga_scl_i), .T(vga_scl_oe_n), .IO(vga_scl));
+    IOBUF u_iobuf_vga_sda (.I(1'b0), .O(vga_sda_i), .T(vga_sda_oe_n), .IO(vga_sda));
+    IOBUF u_iobuf_enc_scl (.I(1'b0), .O(enc_scl_i), .T(enc_scl_oe_n), .IO(enc_scl));
+    IOBUF u_iobuf_enc_sda (.I(1'b0), .O(enc_sda_i), .T(enc_sda_oe_n), .IO(enc_sda));
+`endif
+    (* ASYNC_REG = "TRUE" *) reg [1:0] vga_scl_sync = 2'b11, vga_sda_sync = 2'b11;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] enc_scl_sync = 2'b11, enc_sda_sync = 2'b11;
+    always @(posedge clk_50 or negedge rst_n) begin
+        if (!rst_n) begin
+            vga_scl_sync <= 2'b11; vga_sda_sync <= 2'b11;
+            enc_scl_sync <= 2'b11; enc_sda_sync <= 2'b11;
+        end else begin
+            vga_scl_sync <= {vga_scl_sync[0], vga_scl_i};
+            vga_sda_sync <= {vga_sda_sync[0], vga_sda_i};
+            enc_scl_sync <= {enc_scl_sync[0], enc_scl_i};
+            enc_sda_sync <= {enc_sda_sync[0], enc_sda_i};
+        end
+    end
 
     // 1 us free-running timer for USB/RAMDisk polling
     localparam integer US_DIV = (SIM_FAST_TICK != 0) ? 5 : CPU_CLK_MHZ;
@@ -218,15 +308,21 @@ module panomac_g2_soc #(
     wire        via2_irq;
     wire        asc_irq;
     wire        usb_irq;
+    wire        eth_irq;
+    wire        sonic_irq;
     wire        dafb_vbl_irq;
     wire        vid_vblank_50;
     wire [2:0]  dafb_depth;
     wire        power_off;
 
-    // Quadra 800 IPL priority: VIA2 = Level 2, VIA1 = Level 1
-    wire [2:0] cpu_ipl = via2_irq ? 3'b101 :
-                         via1_irq ? 3'b110 :
-                                    3'b111;
+    // Quadra 800 IPL priority: SONIC = Level 3, VIA2 = Level 2, VIA1 = Level 1
+    wire [2:0] cpu_ipl = sonic_irq ? 3'b100 :
+                         via2_irq  ? 3'b101 :
+                         via1_irq  ? 3'b110 :
+                                     3'b111;
+
+    assign dbg_sonic_irq = sonic_irq;
+    assign dbg_eth_irq   = eth_irq;
 
     assign dbg_pc            = cpu_addr;
     assign dbg_addr          = cpu_addr;
@@ -490,14 +586,24 @@ module panomac_g2_soc #(
     wire                  usb_inv_valid;
     wire [10:0]           usb_inv_index;
 
+    wire                  eth_dma_req, eth_dma_we, eth_dma_burst;
+    wire [MEM_ADDR_W-1:2] eth_dma_addr;
+    wire [31:0]           eth_dma_wdata0, eth_dma_wdata1, eth_dma_wdata2, eth_dma_wdata3;
+    wire [3:0]            eth_dma_wstrb0, eth_dma_wstrb1, eth_dma_wstrb2, eth_dma_wstrb3;
+    wire                  eth_dma_rvalid, eth_dma_ready, eth_dma_ack, eth_dma_done;
+    wire                  eth_wcb_drain_req;
+    wire                  eth_inv_valid;
+    wire [10:0]           eth_inv_index;
+
     assign dbg_usb_dma_busy = usb_dma_req || usb_dma_rvalid;
 
     wire c040_cpush = c040_cache_op[2] && c040_cache_op[1];
     wire c040_cinvl = c040_cache_op[2] && !c040_cache_op[1] && (c040_cache_scope == 2'b01);
     wire c040_cinva = c040_cache_op[2] && !c040_cache_op[1] && c040_cache_scope[1];
 
-    wire        l1_snoop_inv_valid = usb_inv_valid || blt_inv_valid || c040_cinvl;
+    wire        l1_snoop_inv_valid = usb_inv_valid || eth_inv_valid || blt_inv_valid || c040_cinvl;
     wire [10:0] l1_snoop_inv_index = usb_inv_valid ? usb_inv_index :
+                                     eth_inv_valid ? eth_inv_index :
                                      blt_inv_valid ? blt_inv_index : c040_cache_addr[14:4];
 
     wire cache_flushing;
@@ -534,7 +640,7 @@ module panomac_g2_soc #(
         .cache_en        (ddr2_cacheable),
         .flush_req       (reg_flush_pulse || c040_cinva),
         .flushing        (cache_flushing),
-        .wcb_drain_req   (c040_cpush || usb_wcb_drain_req || blt_wcb_drain_req),
+        .wcb_drain_req   (c040_cpush || usb_wcb_drain_req || eth_wcb_drain_req || blt_wcb_drain_req),
         .wcb_busy        (wcb_busy),
         .snoop_inv_valid (l1_snoop_inv_valid),
         .snoop_inv_index (l1_snoop_inv_index),
@@ -564,62 +670,80 @@ module panomac_g2_soc #(
         .mem_ready       (cpu_mem_ready)
     );
 
-    // 4-Master DDR2 Arbiter: OWN_VID > OWN_USB > OWN_BLT > OWN_CPU
+    // 5-Master DDR2 Arbiter: OWN_VID > OWN_USB > OWN_ETH > OWN_BLT > OWN_CPU
     localparam [1:0]
         ARB_IDLE = 2'd0,
         ARB_HOLD = 2'd1,
         ARB_WAIT = 2'd2;
 
-    localparam [1:0]
-        OWN_CPU = 2'd0,
-        OWN_BLT = 2'd1,
-        OWN_USB = 2'd2,
-        OWN_VID = 2'd3;
+    localparam [2:0]
+        OWN_CPU = 3'd0,
+        OWN_BLT = 3'd1,
+        OWN_ETH = 3'd2,
+        OWN_USB = 3'd3,
+        OWN_VID = 3'd4;
 
     reg [1:0] arb_state = ARB_IDLE;
-    reg [1:0] arb_owner = OWN_CPU;
+    reg [2:0] arb_owner = OWN_CPU;
 
     wire arb_grant_vid = (arb_state == ARB_IDLE) && vid_dma_req;
     wire arb_grant_usb = (arb_state == ARB_IDLE) && !vid_dma_req && usb_dma_req;
-    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && blt_dma_req;
-    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && !blt_dma_req && cpu_mem_req;
+    wire arb_grant_eth = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && eth_dma_req;
+    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && !eth_dma_req && blt_dma_req;
+    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req && cpu_mem_req;
 
-    assign mem_req    = arb_grant_vid || arb_grant_usb || arb_grant_blt || arb_grant_cpu;
+    assign mem_req    = arb_grant_vid || arb_grant_usb || arb_grant_eth || arb_grant_blt || arb_grant_cpu;
     assign mem_we     = arb_grant_vid ? vid_dma_we    :
                         arb_grant_usb ? usb_dma_we    :
+                        arb_grant_eth ? eth_dma_we    :
                         arb_grant_blt ? blt_dma_we    : cpu_mem_we;
     assign mem_burst  = arb_grant_vid ? vid_dma_burst :
                         arb_grant_usb ? usb_dma_burst :
+                        arb_grant_eth ? eth_dma_burst :
                         arb_grant_blt ? blt_dma_burst : cpu_mem_burst;
     assign mem_addr   = arb_grant_vid ? vid_dma_addr  :
                         arb_grant_usb ? usb_dma_addr  :
+                        arb_grant_eth ? eth_dma_addr  :
                         arb_grant_blt ? blt_dma_addr  : cpu_mem_addr;
     assign mem_wdata  = arb_grant_usb ? usb_dma_wdata0 :
+                        arb_grant_eth ? eth_dma_wdata0 :
                         arb_grant_blt ? blt_dma_wdata0 : cpu_mem_wdata;
     assign mem_wdata1 = arb_grant_usb ? usb_dma_wdata1 :
+                        arb_grant_eth ? eth_dma_wdata1 :
                         arb_grant_blt ? blt_dma_wdata1 : cpu_mem_wdata1;
     assign mem_wdata2 = arb_grant_usb ? usb_dma_wdata2 :
+                        arb_grant_eth ? eth_dma_wdata2 :
                         arb_grant_blt ? blt_dma_wdata2 : cpu_mem_wdata2;
     assign mem_wdata3 = arb_grant_usb ? usb_dma_wdata3 :
+                        arb_grant_eth ? eth_dma_wdata3 :
                         arb_grant_blt ? blt_dma_wdata3 : cpu_mem_wdata3;
     assign mem_wstrb  = arb_grant_usb ? usb_dma_wstrb0 :
+                        arb_grant_eth ? eth_dma_wstrb0 :
                         arb_grant_blt ? blt_dma_wstrb0 : cpu_mem_wstrb;
     assign mem_wstrb1 = arb_grant_usb ? usb_dma_wstrb1 :
+                        arb_grant_eth ? eth_dma_wstrb1 :
                         arb_grant_blt ? blt_dma_wstrb1 : cpu_mem_wstrb1;
     assign mem_wstrb2 = arb_grant_usb ? usb_dma_wstrb2 :
+                        arb_grant_eth ? eth_dma_wstrb2 :
                         arb_grant_blt ? blt_dma_wstrb2 : cpu_mem_wstrb2;
     assign mem_wstrb3 = arb_grant_usb ? usb_dma_wstrb3 :
+                        arb_grant_eth ? eth_dma_wstrb3 :
                         arb_grant_blt ? blt_dma_wstrb3 : cpu_mem_wstrb3;
 
     assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready;
     assign usb_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||
                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_USB) && mem_ready);
-    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req) ||
+    assign eth_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req) ||
+                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_ETH) && mem_ready);
+    assign eth_dma_ack    = arb_grant_eth && mem_ready;
+    assign eth_dma_done   = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_ready;
+    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req && !eth_dma_req) ||
                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_BLT) && mem_ready);
-    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req && !blt_dma_req) ||
+    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req) ||
                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_CPU) && mem_ready);
     assign vid_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID) && mem_rvalid;
     assign usb_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_USB) && mem_rvalid;
+    assign eth_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_rvalid;
     assign blt_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_BLT) && mem_rvalid;
     assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_CPU) && mem_rvalid;
 
@@ -635,6 +759,9 @@ module panomac_g2_soc #(
                         arb_state <= ARB_HOLD;
                     end else if (arb_grant_usb && mem_ready) begin
                         arb_owner <= OWN_USB;
+                        arb_state <= ARB_HOLD;
+                    end else if (arb_grant_eth && mem_ready) begin
+                        arb_owner <= OWN_ETH;
                         arb_state <= ARB_HOLD;
                     end else if (arb_grant_blt && mem_ready) begin
                         arb_owner <= OWN_BLT;
@@ -687,7 +814,7 @@ module panomac_g2_soc #(
     always @(*) begin
         case (cpu_addr[5:2])
             4'd0:    sys_rd_word = sys_ctrl_word;
-            4'd1:    sys_rd_word = 32'h504D_0203; // PanoMac G2 M3 ID
+            4'd1:    sys_rd_word = 32'h504D_0204 | ((ETH_MODE != 0) ? 32'h0100_0000 : 32'd0); // PanoMac G2 M4 ID
             4'd3:    sys_rd_word = reg_sys_scratch;
             4'd4:    sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5:    sys_rd_word = {24'd0, pram_mmio_rdata};
@@ -696,6 +823,10 @@ module panomac_g2_soc #(
             4'd8:    sys_rd_word = reg_romdisk_blocks;
             4'd9:    sys_rd_word = {20'd0, reg_rd_page};
             4'd10:   sys_rd_word = sys_pwr_word;
+            4'd11:   sys_rd_word = {20'd0, enc_sda_sync[1], enc_scl_sync[1], vga_sda_sync[1], vga_scl_sync[1],
+                                    4'd0, enc_sda_oe_n, enc_scl_oe_n, vga_sda_oe_n, vga_scl_oe_n};
+            4'd12:   sys_rd_word = {16'd0, eff_mac_addr[47:32]};
+            4'd13:   sys_rd_word = eff_mac_addr[31:0];
             default: sys_rd_word = 32'd0;
         endcase
     end
@@ -723,6 +854,12 @@ module panomac_g2_soc #(
             pram_mmio_we       <= 1'b0;
             pram_mmio_wdata    <= 8'd0;
             pram_clear_dirty   <= 1'b0;
+            reg_mac_set        <= 1'b0;
+            reg_mac_addr       <= 48'h02504D000002;
+            vga_scl_oe_n       <= 1'b1;
+            vga_sda_oe_n       <= 1'b1;
+            enc_scl_oe_n       <= 1'b1;
+            enc_sda_oe_n       <= 1'b1;
             sys_ack            <= 1'b0;
             sys_rdata          <= 16'd0;
         end else begin
@@ -801,6 +938,31 @@ module panomac_g2_soc #(
                                     reg_adb_pwr_trig <= 1'b1;
                             end
                         end
+                        4'd11: begin
+                            if (cpu_addr[1] && we_lo) begin
+                                vga_scl_oe_n <= cpu_wdata[0];
+                                vga_sda_oe_n <= cpu_wdata[1];
+                                enc_scl_oe_n <= cpu_wdata[2];
+                                enc_sda_oe_n <= cpu_wdata[3];
+                            end
+                        end
+                        4'd12: begin
+                            if (cpu_addr[1]) begin
+                                if (we_hi) reg_mac_addr[47:40] <= cpu_wdata[15:8];
+                                if (we_lo) reg_mac_addr[39:32] <= cpu_wdata[7:0];
+                                reg_mac_set <= 1'b1;
+                            end
+                        end
+                        4'd13: begin
+                            if (cpu_addr[1]) begin
+                                if (we_hi) reg_mac_addr[15:8]  <= cpu_wdata[15:8];
+                                if (we_lo) reg_mac_addr[7:0]   <= cpu_wdata[7:0];
+                            end else begin
+                                if (we_hi) reg_mac_addr[31:24] <= cpu_wdata[15:8];
+                                if (we_lo) reg_mac_addr[23:16] <= cpu_wdata[7:0];
+                            end
+                            reg_mac_set <= 1'b1;
+                        end
                         default: ;
                     endcase
                 end
@@ -810,10 +972,13 @@ module panomac_g2_soc #(
 
     // -------------------------------------------------------------------------
     // AHB-Lite Bridge for GPIO/UART ($F001_1000/$50FF_1000), SPI ($F001_2000/$50FF_2000),
-    // I2C ($F001_3000/$50FF_3000), Slot $C .PanoQD ($FC00_0000/$FC00_0100),
+    // I2C ($F001_3000/$50FF_3000), Slot $B .ENET ($FB00_0000, ETH_MODE=1),
+    // Slot $C .PanoQD ($FC00_0000/$FC00_0100), Slot $D .PanoFPU ($FD00_0000),
     // and Slot $E .PanoUSB ULPI ($FE00_0000)
     // -------------------------------------------------------------------------
-    wire        sel_ahb = sel_gpio_uart || sel_spi || sel_clk_i2c || sel_slotC_mmio || sel_slotE_usb;
+    wire        sel_ahb = sel_gpio_uart || sel_spi || sel_clk_i2c ||
+                          ((ETH_MODE != 0) && sel_slotB_enet) ||
+                          sel_slotC_mmio || sel_slotD_fpu || sel_slotE_usb;
     wire        ahb_ack;
     wire [15:0] ahb_rdata;
     wire        ahb_hsel;
@@ -822,39 +987,49 @@ module panomac_g2_soc #(
     wire [31:0] ahb_haddr;
     wire [31:0] ahb_hwdata;
     wire        ahb_hready;
-    wire [31:0] gpio_hrdata, spi_hrdata, i2c_hrdata, blt_hrdata, sc_vid_hrdata, usb_hrdata;
-    wire        gpio_hreadyout, spi_hreadyout, i2c_hreadyout, blt_hreadyout, sc_vid_hreadyout, usb_hreadyout;
-    wire        gpio_hresp, spi_hresp, i2c_hresp, blt_hresp, sc_vid_hresp, usb_hresp;
+    wire [31:0] gpio_hrdata, spi_hrdata, i2c_hrdata, blt_hrdata, sc_vid_hrdata, usb_hrdata, fpu_hrdata, enet_hrdata;
+    wire        gpio_hreadyout, spi_hreadyout, i2c_hreadyout, blt_hreadyout, sc_vid_hreadyout, usb_hreadyout, fpu_hreadyout, enet_hreadyout;
+    wire        gpio_hresp, spi_hresp, i2c_hresp, blt_hresp, sc_vid_hresp, usb_hresp, fpu_hresp, enet_hresp;
 
     wire        ahb_mode_32   = reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15];
+    wire        ahb_is_slotB  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFB) : (ahb_haddr[23:20] == 4'hB);
     wire        ahb_is_slotC  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFC) : (ahb_haddr[23:20] == 4'hC);
+    wire        ahb_is_slotD  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFD) : (ahb_haddr[23:20] == 4'hD);
     wire        ahb_is_slotE  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFE) : (ahb_haddr[23:20] == 4'hE);
-    wire        ahb_is_slot   = ahb_is_slotC || ahb_is_slotE;
+    wire        ahb_is_slot   = ahb_is_slotB || ahb_is_slotC || ahb_is_slotD || ahb_is_slotE;
     wire        ahb_sel_gpio  = ahb_hsel && !ahb_is_slot && (ahb_haddr[15:12] == 4'h1);
     wire        ahb_sel_spi   = ahb_hsel && !ahb_is_slot && (ahb_haddr[15:12] == 4'h2);
     wire        ahb_sel_i2c   = ahb_hsel && !ahb_is_slot && (ahb_haddr[15:12] == 4'h3);
+    wire        ahb_sel_enet  = ahb_hsel && ahb_is_slotB && (ETH_MODE != 0);
     wire        ahb_sel_blt   = ahb_hsel && ahb_is_slotC && (ahb_haddr[8] == 1'b0);
     wire        ahb_sel_scvid = ahb_hsel && ahb_is_slotC && (ahb_haddr[8] == 1'b1);
+    wire        ahb_sel_fpu   = ahb_hsel && ahb_is_slotD;
     wire        ahb_sel_usb   = ahb_hsel && ahb_is_slotE;
 
-    reg [2:0] ahb_dph_sel = 3'd0; // 0=gpio, 1=spi, 2=blt, 3=scvid, 4=usb, 5=i2c
+    reg [2:0] ahb_dph_sel = 3'd0; // 0=gpio, 1=spi, 2=blt, 3=scvid, 4=usb, 5=i2c, 6=fpu, 7=enet
     always @(posedge clk_50 or negedge rst_n) begin
         if (!rst_n)
             ahb_dph_sel <= 3'd0;
         else if (ahb_hready && ahb_hsel && ahb_htrans[1])
-            ahb_dph_sel <= ahb_sel_usb   ? 3'd4 :
+            ahb_dph_sel <= ahb_sel_enet  ? 3'd7 :
+                           ahb_sel_fpu   ? 3'd6 :
+                           ahb_sel_usb   ? 3'd4 :
                            ahb_sel_scvid ? 3'd3 :
                            ahb_sel_blt   ? 3'd2 :
                            ahb_sel_i2c   ? 3'd5 :
                            ahb_sel_spi   ? 3'd1 : 3'd0;
     end
 
-    wire [31:0] ahb_hrdata = (ahb_dph_sel == 3'd5) ? i2c_hrdata    :
+    wire [31:0] ahb_hrdata = (ahb_dph_sel == 3'd7) ? enet_hrdata   :
+                             (ahb_dph_sel == 3'd6) ? fpu_hrdata    :
+                             (ahb_dph_sel == 3'd5) ? i2c_hrdata    :
                              (ahb_dph_sel == 3'd4) ? usb_hrdata    :
                              (ahb_dph_sel == 3'd3) ? sc_vid_hrdata :
                              (ahb_dph_sel == 3'd2) ? blt_hrdata    :
                              (ahb_dph_sel == 3'd1) ? spi_hrdata    : gpio_hrdata;
-    wire        ahb_hready_in = (ahb_dph_sel == 3'd5) ? i2c_hreadyout    :
+    wire        ahb_hready_in = (ahb_dph_sel == 3'd7) ? enet_hreadyout   :
+                                (ahb_dph_sel == 3'd6) ? fpu_hreadyout    :
+                                (ahb_dph_sel == 3'd5) ? i2c_hreadyout    :
                                 (ahb_dph_sel == 3'd4) ? usb_hreadyout    :
                                 (ahb_dph_sel == 3'd3) ? sc_vid_hreadyout :
                                 (ahb_dph_sel == 3'd2) ? blt_hreadyout    :
@@ -1030,7 +1205,7 @@ module panomac_g2_soc #(
         .wcb_busy      (wcb_busy),
         .inv_valid     (blt_inv_valid),
         .inv_index     (blt_inv_index),
-        .inv_busy      (snoop_inv_busy || usb_inv_valid),
+        .inv_busy      (snoop_inv_busy || usb_inv_valid || eth_inv_valid),
         .dma_req       (blt_dma_req),
         .dma_we        (blt_dma_we),
         .dma_burst     (blt_dma_burst),
@@ -1047,6 +1222,191 @@ module panomac_g2_soc #(
         .dma_rvalid    (blt_dma_rvalid),
         .dma_ready     (blt_dma_ready)
     );
+
+    // -------------------------------------------------------------------------
+    // Slot $D .PanoFPU Hardware Mantissa Math Unit ($FD00_0000 / $00D0_0000)
+    // -------------------------------------------------------------------------
+    mac_fpu_math u_fpu_math (
+        .clk       (clk_50),
+        .rst_n     (rst_n),
+        .hsel      (ahb_sel_fpu),
+        .htrans    (ahb_htrans),
+        .hwrite    (ahb_hwrite),
+        .haddr     (ahb_haddr),
+        .hwdata    (ahb_hwdata),
+        .hready_in (ahb_hready),
+        .hrdata    (fpu_hrdata),
+        .hreadyout (fpu_hreadyout),
+        .hresp     (fpu_hresp)
+    );
+    assign dbg_fpu_busy = u_fpu_math.busy;
+
+    // -------------------------------------------------------------------------
+    // Ethernet Subsystem: ETH_MODE=0 (SONIC @ $50F0_A000) / ETH_MODE=1 (Slot $B .ENET)
+    // u_eth_mac is always instantiated so UCF BUFG/BUFGMUX paths match both modes.
+    // -------------------------------------------------------------------------
+    wire        em_hsel, em_hwrite, em_hreadyout, em_hresp;
+    wire [1:0]  em_htrans;
+    wire [31:0] em_haddr, em_hwdata, em_hrdata;
+    wire        em_wcb_drain_req, em_inv_req, em_dma_req, em_dma_we, em_dma_burst;
+    wire [10:0] em_inv_index;
+    wire [MEM_ADDR_W-1:2] em_dma_addr;
+    wire [31:0] em_wdata0, em_wdata1, em_wdata2, em_wdata3;
+    wire        sonic_ack;
+    wire [15:0] sonic_rdata;
+
+    eth_mac #(
+        .CLK_MHZ      (CPU_CLK_MHZ),
+        .SUPPORT_GMII (1),
+        .RX_RING_BITS (2),
+        .TX_RING_BITS (0),
+        .MEM_ADDR_W   (MEM_ADDR_W),
+        .L1_IDX_W     (11)
+    ) u_eth_mac (
+        .clk             (clk_50),
+        .rst_n           (rst_n),
+        .hsel            (em_hsel),
+        .htrans          (em_htrans),
+        .hwrite          (em_hwrite),
+        .haddr           (em_haddr),
+        .hwdata          (em_hwdata),
+        .hready_in       (em_hreadyout),
+        .hrdata          (em_hrdata),
+        .hreadyout       (em_hreadyout),
+        .hresp           (em_hresp),
+        .eth_irq         (eth_irq),
+        .eth_mdio        (eth_mdio),
+        .eth_mdc         (eth_mdc),
+        .eth_rxd         (eth_rxd[3:0]),
+        .eth_rxd_hi      (eth_rxd[7:4]),
+        .eth_rxdv        (eth_rxdv),
+        .eth_rxc         (eth_rxc),
+        .eth_rxer        (eth_rxer),
+        .eth_txer        (eth_txer),
+        .eth_txc         (eth_txc),
+        .eth_txen        (eth_txen),
+        .eth_txd         (eth_txd[3:0]),
+        .eth_txd_hi      (eth_txd[7:4]),
+        .eth_gtx_clk_in  (eth_gtx_clk_in),
+        .eth_gtx_clk_out (eth_gtx_clk_out),
+        .eth_col         (eth_col),
+        .eth_crs         (eth_crs),
+        .eth_int_n       (eth_int_n),
+        .eth_link        (1'b1),
+        .vram_32k        (5'd0),
+        .mmu_active      (tc_040_out[15]),
+        .mmu_32bit       (reg_mmu_32bit),
+        .wcb_drain_req   (em_wcb_drain_req),
+        .wcb_busy        (wcb_busy),
+        .inv_req         (em_inv_req),
+        .inv_index       (em_inv_index),
+        .inv_ack         ((ETH_MODE != 0) && !usb_inv_valid && !snoop_inv_busy),
+        .inv_busy        (snoop_inv_busy || usb_inv_valid),
+        .dma_req         (em_dma_req),
+        .dma_we          (em_dma_we),
+        .dma_burst       (em_dma_burst),
+        .dma_addr        (em_dma_addr),
+        .dma_wdata0      (em_wdata0),
+        .dma_wdata1      (em_wdata1),
+        .dma_wdata2      (em_wdata2),
+        .dma_wdata3      (em_wdata3),
+        .dma_rdata       (mem_rdata),
+        .dma_rvalid      (eth_dma_rvalid),
+        .dma_ack         (eth_dma_ack),
+        .dma_done        (eth_dma_done)
+`ifdef VERILATOR
+        ,
+        .sim_mdio_i      (sim_mdio_i),
+        .sim_mdio_o      (sim_mdio_o),
+        .sim_mdio_oe     (sim_mdio_oe)
+`endif
+    );
+
+    generate
+        if (ETH_MODE == 0) begin : gen_eth_sonic
+            wire [31:0] sonic_dma_wdata;
+            wire [3:0]  sonic_dma_wstrb;
+            mac_sonic #(
+                .MEM_ADDR_W    (MEM_ADDR_W),
+                .L1_IDX_W      (11),
+                .SIM_FAST_TICK (SIM_FAST_TICK),
+                .CPU_CLK_MHZ   (CPU_CLK_MHZ),
+                .PHY_ADDR      (5'd0)
+            ) u_sonic (
+                .clk           (clk_50),
+                .rst_n         (rst_n),
+                .req_valid     (bus_active && sel_sonic),
+                .req_write     (is_write),
+                .addr          (cpu_addr[7:0]),
+                .cpu_longword  (cpu_longword),
+                .we_hi         (we_hi),
+                .we_lo         (we_lo),
+                .wdata         (cpu_wdata),
+                .req_ack       (sonic_ack),
+                .rdata         (sonic_rdata),
+                .sonic_irq     (sonic_irq),
+                .ahb_hsel      (em_hsel),
+                .ahb_htrans    (em_htrans),
+                .ahb_hwrite    (em_hwrite),
+                .ahb_haddr     (em_haddr),
+                .ahb_hwdata    (em_hwdata),
+                .ahb_hrdata    (em_hrdata),
+                .ahb_hreadyout (em_hreadyout),
+                .wcb_drain_req (eth_wcb_drain_req),
+                .wcb_busy      (wcb_busy),
+                .inv_valid     (eth_inv_valid),
+                .inv_index     (eth_inv_index),
+                .inv_busy      (snoop_inv_busy || usb_inv_valid),
+                .dma_req       (eth_dma_req),
+                .dma_we        (eth_dma_we),
+                .dma_burst     (eth_dma_burst),
+                .dma_addr      (eth_dma_addr),
+                .dma_wdata     (sonic_dma_wdata),
+                .dma_wstrb     (sonic_dma_wstrb),
+                .dma_rdata     (mem_rdata),
+                .dma_rvalid    (eth_dma_rvalid),
+                .dma_ready     (eth_dma_ready)
+            );
+            assign eth_dma_wdata0 = sonic_dma_wdata;
+            assign eth_dma_wdata1 = 32'd0;
+            assign eth_dma_wdata2 = 32'd0;
+            assign eth_dma_wdata3 = 32'd0;
+            assign eth_dma_wstrb0 = sonic_dma_wstrb;
+            assign eth_dma_wstrb1 = 4'd0;
+            assign eth_dma_wstrb2 = 4'd0;
+            assign eth_dma_wstrb3 = 4'd0;
+            assign enet_hrdata    = 32'd0;
+            assign enet_hreadyout = 1'b1;
+            assign enet_hresp     = 1'b0;
+        end else begin : gen_eth_nubus
+            assign em_hsel           = ahb_sel_enet;
+            assign em_htrans         = ahb_htrans;
+            assign em_hwrite         = ahb_hwrite;
+            assign em_haddr          = ahb_haddr;
+            assign em_hwdata         = ahb_hwdata;
+            assign enet_hrdata       = em_hrdata;
+            assign enet_hreadyout    = em_hreadyout;
+            assign enet_hresp        = em_hresp;
+            assign eth_wcb_drain_req = em_wcb_drain_req;
+            assign eth_inv_valid     = em_inv_req;
+            assign eth_inv_index     = em_inv_index;
+            assign eth_dma_req       = em_dma_req;
+            assign eth_dma_we        = em_dma_we;
+            assign eth_dma_burst     = em_dma_burst;
+            assign eth_dma_addr      = em_dma_addr;
+            assign eth_dma_wdata0    = em_wdata0;
+            assign eth_dma_wdata1    = em_wdata1;
+            assign eth_dma_wdata2    = em_wdata2;
+            assign eth_dma_wdata3    = em_wdata3;
+            assign eth_dma_wstrb0    = 4'hF;
+            assign eth_dma_wstrb1    = 4'hF;
+            assign eth_dma_wstrb2    = 4'hF;
+            assign eth_dma_wstrb3    = 4'hF;
+            assign sonic_irq         = 1'b0;
+            assign sonic_ack         = 1'b0;
+            assign sonic_rdata       = 16'd0;
+        end
+    endgenerate
 
     // -------------------------------------------------------------------------
     // Quadra 800 DAFB Video + Dual Mirrored CH7301C DVI Transmitters
@@ -1125,7 +1485,9 @@ module panomac_g2_soc #(
     );
 
     // DUAL_HEAD=0 mirrors DAFB output identically onto DVI1
-    dvi_ch7301_tx #(.HAS_CLK_N(1)) u_dvi1 (
+    wire dvi1_clk_n_unused;
+    assign dvi1_clk_n = 1'b0;
+    dvi_ch7301_tx #(.HAS_CLK_N(0)) u_dvi1 (
         .pix_clk     (pix_clk),
         .pix_clk_90  (pix_clk_90),
         .rst_n       (rst_n),
@@ -1139,7 +1501,7 @@ module panomac_g2_soc #(
         .dvi_vsync   (dvi1_vsync),
         .dvi_de      (dvi1_de),
         .dvi_clk_p   (dvi1_clk_p),
-        .dvi_clk_n   (dvi1_clk_n),
+        .dvi_clk_n   (dvi1_clk_n_unused),
         .dvi_data    (dvi1_data),
         .dvi_reset_n (dvi1_reset_n)
     );
@@ -1204,7 +1566,7 @@ module panomac_g2_soc #(
         .wdata      (cpu_wdata),
         .req_ack    (via2_ack),
         .rdata      (via2_rdata),
-        .slot_irq_n ({~dafb_vbl_irq, ~usb_irq, 5'b11111}),
+        .slot_irq_n ({~dafb_vbl_irq, ~usb_irq, 1'b1, 1'b1, ~((ETH_MODE != 0) && eth_irq), 1'b1, 1'b1}),
         .asc_irq    (asc_irq),
         .esp_irq    (1'b0),
         .esp_drq    (1'b0),
@@ -1239,12 +1601,13 @@ module panomac_g2_soc #(
         .dbg_sample_tick (dbg_asc_sample_tick)
     );
 
-    wire sel_any_stub = sel_djmemc || sel_iosb || sel_eth_prom || sel_sonic ||
+    wire sel_any_stub = sel_djmemc || sel_iosb || sel_eth_prom || ((ETH_MODE != 0) && sel_sonic) ||
                         sel_scc || sel_esp || sel_swim2;
 
     mac_q800_io_stubs #(
         .SIM_FAST_TICK (SIM_FAST_TICK),
-        .CPU_CLK_MHZ   (CPU_CLK_MHZ)
+        .CPU_CLK_MHZ   (CPU_CLK_MHZ),
+        .ETH_MODE      (ETH_MODE)
     ) u_io_stubs (
         .clk          (clk_50),
         .rst_n        (rst_n),
@@ -1263,14 +1626,14 @@ module panomac_g2_soc #(
         .wdata        (cpu_wdata),
         .req_ack      (stubs_ack),
         .rdata        (stubs_rdata),
-        .mac_addr     (mac_addr)
+        .mac_addr     (eff_mac_addr)
     );
 
     // -------------------------------------------------------------------------
     // Misc / Machine ID ($5FFF_FFFC = 0xA55A_2BAD) / Openbus / BERR Ack
     // -------------------------------------------------------------------------
     wire sel_misc  = (sel_board_ctrl && cpu_addr[14:6] != 9'd0) || sel_mach_id || sel_openbus;
-    wire sel_fault = sel_berr || sel_slotB_enet || sel_slotD_fpu;
+    wire sel_fault = sel_berr || ((ETH_MODE == 0) && sel_slotB_enet);
 
     reg        misc_ack   = 1'b0;
     reg [15:0] misc_rdata = 16'd0;
@@ -1308,6 +1671,7 @@ module panomac_g2_soc #(
                         sel_via2      ? via2_ack      :
                         sel_asc       ? asc_ack       :
                         sel_dafb      ? dafb_ack      :
+                        ((ETH_MODE == 0) && sel_sonic) ? sonic_ack :
                         sel_any_stub  ? stubs_ack     :
                         sel_misc      ? misc_ack      :
                         sel_fault     ? berr_ack      : 1'b1;
@@ -1321,6 +1685,7 @@ module panomac_g2_soc #(
                            sel_via2      ? via2_rdata      :
                            sel_asc       ? asc_rdata       :
                            sel_dafb      ? dafb_rdata      :
+                           ((ETH_MODE == 0) && sel_sonic) ? sonic_rdata :
                            sel_any_stub  ? stubs_rdata     :
                            sel_misc      ? misc_rdata      : 16'h0000;
 

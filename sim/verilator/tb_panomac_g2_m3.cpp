@@ -257,6 +257,20 @@ int main(int argc, char **argv) {
     top.audio_mclk_in = 0;
     top.sim_audio_scl_i = 1;
     top.sim_audio_sda_i = 1;
+    top.sim_enc_scl_i = 1;
+    top.sim_enc_sda_i = 1;
+    top.sim_vga_scl_i = 1;
+    top.sim_vga_sda_i = 1;
+    top.sim_mdio_i = 1;
+    top.eth_int_n = 1;
+    top.eth_rxc = 0;
+    top.eth_txc = 0;
+    top.eth_gtx_clk_in = 0;
+    top.eth_rxd = 0;
+    top.eth_rxdv = 0;
+    top.eth_rxer = 0;
+    top.eth_col = 0;
+    top.eth_crs = 0;
     top.eval();
 
     bool seen_boot_done = false, seen_slote_ok = false, seen_slotc_ok = false;

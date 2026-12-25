@@ -20,6 +20,7 @@ _Static_assert(offsetof(fpu_ctx_t, fpcr) == 1232u, "ctx.fpcr offset mismatch");
 _Static_assert(offsetof(fpu_ctx_t, fpsr) == 1236u, "ctx.fpsr offset mismatch");
 _Static_assert(offsetof(fpu_ctx_t, fpiar) == 1240u, "ctx.fpiar offset mismatch");
 _Static_assert(offsetof(fpu_ctx_t, idle) == 1256u, "ctx.idle offset mismatch");
+_Static_assert(offsetof(fpu_ctx_t, frame_extra) == 1286u, "ctx.frame_extra offset mismatch");
 #endif
 
 #define FPCR_PREC_SHIFT  6u
@@ -687,6 +688,8 @@ void fpu_init_ctx(fpu_ctx_t *ctx)
     ctx->hw_sqrt_cnt = 0u;
     ctx->hw_base_32 = 0u;
     ctx->hw_base_24 = 0u;
+    ctx->is_040 = 0u;
+    ctx->frame_extra = 0u;
 }
 
 #ifndef HOST_UNIT_TEST
@@ -703,6 +706,17 @@ void fpu_install(fpu_ctx_t *ctx, void *tramp_fn)
     ctx->stub[3] = 0x4EF9u;
     ctx->stub[4] = (uint16_t)(fn_a >> 16);
     ctx->stub[5] = (uint16_t)(fn_a & 0xFFFFu);
+    {
+        register uint32_t a0 __asm__("a0") = (uint32_t)(uintptr_t)&ctx->stub[0];
+        register uint32_t a1 __asm__("a1") = (uint32_t)(uintptr_t)&ctx->stub[0];
+        register uint32_t d0 __asm__("d0") = 12u;
+        __asm__ volatile (
+            ".short 0xA02E\n\t" /* _BlockMove flushes 68040 I-cache */
+            : "+a"(a0), "+a"(a1), "+d"(d0)
+            :
+            : "d1", "d2", "cc", "memory"
+        );
+    }
     ctx->installed = 1u;
     fpu_ensure_vector(ctx);
 }
@@ -1004,13 +1018,15 @@ int32_t fpu_emulate(fpu_ctx_t *ctx)
     }
 
     if (type == 4u) {
-        uint32_t fsz = ctx->idle ? 60u : 4u;
+        uint32_t fsz = (ctx->is_040 || !ctx->idle) ? 4u : 60u;
         ea_loc_t loc;
         if (ea_decode(ctx, op1, fsz, &cur_pc, &loc) != 0 || loc.is_reg)
             return -1;
         uint32_t a = loc.addr;
         if (!ctx->idle) {
             mem_w32(a, 0x00000000u);
+        } else if (ctx->is_040) {
+            mem_w32(a, 0x41000000u); /* 68040 4-byte idle frame */
         } else {
             mem_w32(a, 0x1F380000u);
             for (uint32_t i = 4u; i < 60u; i += 4u)
@@ -1027,9 +1043,10 @@ int32_t fpu_emulate(fpu_ctx_t *ctx)
         if (mode == 3u) {
             addr = ctx->frame.a[reg];
             uint32_t hdr = mem_r32(addr);
-            uint32_t fsz = ((hdr >> 24) == 0u) ? 4u : (4u + ((hdr >> 16) & 0xFFu));
+            uint8_t ver = (uint8_t)(hdr >> 24);
+            uint32_t fsz = (ver == 0u) ? 4u : (4u + ((hdr >> 16) & 0xFFu));
             ctx->frame.a[reg] += fsz;
-            if ((hdr >> 24) == 0u)
+            if (ver == 0u)
                 fpu_reset_state(ctx);
             else
                 ctx->idle = 1u;

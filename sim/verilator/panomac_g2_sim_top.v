@@ -6,7 +6,8 @@
 module panomac_g2_sim_top #(
     parameter BOOT_INIT_HEX         = "build/boot_g2.hex",
     parameter integer SIM_FAST_TICK = 1,
-    parameter integer MEM_ADDR_W    = 27
+    parameter integer MEM_ADDR_W    = 27,
+    parameter integer ETH_MODE      = 0
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -56,6 +57,27 @@ module panomac_g2_sim_top #(
     output wire                  audio_dacdat,
     output wire                  audio_adclrc,
 
+    inout  wire                  enc_scl,
+    inout  wire                  enc_sda,
+    inout  wire                  vga_scl,
+    inout  wire                  vga_sda,
+
+    inout  wire                  eth_mdio,
+    output wire                  eth_mdc,
+    input  wire [7:0]            eth_rxd,
+    input  wire                  eth_rxdv,
+    input  wire                  eth_rxc,
+    input  wire                  eth_rxer,
+    output wire                  eth_txer,
+    input  wire                  eth_txc,
+    output wire                  eth_txen,
+    output wire [7:0]            eth_txd,
+    input  wire                  eth_gtx_clk_in,
+    output wire                  eth_gtx_clk_out,
+    input  wire                  eth_col,
+    input  wire                  eth_crs,
+    input  wire                  eth_int_n,
+
     input  wire                  ulpi_dir,
     input  wire                  ulpi_nxt,
     output wire                  ulpi_stp,
@@ -69,6 +91,17 @@ module panomac_g2_sim_top #(
     output wire                  sim_audio_scl_oe_n,
     input  wire                  sim_audio_sda_i,
     output wire                  sim_audio_sda_oe_n,
+    input  wire                  sim_mdio_i,
+    output wire                  sim_mdio_o,
+    output wire                  sim_mdio_oe,
+    input  wire                  sim_enc_scl_i,
+    output wire                  sim_enc_scl_oe_n,
+    input  wire                  sim_enc_sda_i,
+    output wire                  sim_enc_sda_oe_n,
+    input  wire                  sim_vga_scl_i,
+    output wire                  sim_vga_scl_oe_n,
+    input  wire                  sim_vga_sda_i,
+    output wire                  sim_vga_sda_oe_n,
 `endif
 
     output wire                  dvi0_hsync,
@@ -113,7 +146,10 @@ module panomac_g2_sim_top #(
     output wire signed [15:0]    dbg_asc_pcm_l,
     output wire signed [15:0]    dbg_asc_pcm_r,
     output wire                  dbg_asc_sample_tick,
-    output wire                  dbg_usb_dma_busy
+    output wire                  dbg_usb_dma_busy,
+    output wire                  dbg_sonic_irq,
+    output wire                  dbg_eth_irq,
+    output wire                  dbg_fpu_busy
 );
 
     panomac_g2_soc #(
@@ -122,7 +158,7 @@ module panomac_g2_sim_top #(
         .CPU_CLK_MHZ   (50),
         .MEM_ADDR_W    (MEM_ADDR_W),
         .DUAL_HEAD     (0),
-        .ETH_MODE      (0)
+        .ETH_MODE      (ETH_MODE)
     ) u_soc (
         .clk_50            (clk_50),
         .rst_n             (rst_n),
@@ -168,6 +204,25 @@ module panomac_g2_sim_top #(
         .audio_daclrc      (audio_daclrc),
         .audio_dacdat      (audio_dacdat),
         .audio_adclrc      (audio_adclrc),
+        .enc_scl           (enc_scl),
+        .enc_sda           (enc_sda),
+        .vga_scl           (vga_scl),
+        .vga_sda           (vga_sda),
+        .eth_mdio          (eth_mdio),
+        .eth_mdc           (eth_mdc),
+        .eth_rxd           (eth_rxd),
+        .eth_rxdv          (eth_rxdv),
+        .eth_rxc           (eth_rxc),
+        .eth_rxer          (eth_rxer),
+        .eth_txer          (eth_txer),
+        .eth_txc           (eth_txc),
+        .eth_txen          (eth_txen),
+        .eth_txd           (eth_txd),
+        .eth_gtx_clk_in    (eth_gtx_clk_in),
+        .eth_gtx_clk_out   (eth_gtx_clk_out),
+        .eth_col           (eth_col),
+        .eth_crs           (eth_crs),
+        .eth_int_n         (eth_int_n),
         .ulpi_clk          (ulpi_clk),
         .ulpi_dir          (ulpi_dir),
         .ulpi_nxt          (ulpi_nxt),
@@ -182,6 +237,17 @@ module panomac_g2_sim_top #(
         .sim_audio_scl_oe_n (sim_audio_scl_oe_n),
         .sim_audio_sda_i    (sim_audio_sda_i),
         .sim_audio_sda_oe_n (sim_audio_sda_oe_n),
+        .sim_mdio_i         (sim_mdio_i),
+        .sim_mdio_o         (sim_mdio_o),
+        .sim_mdio_oe        (sim_mdio_oe),
+        .sim_enc_scl_i      (sim_enc_scl_i),
+        .sim_enc_scl_oe_n   (sim_enc_scl_oe_n),
+        .sim_enc_sda_i      (sim_enc_sda_i),
+        .sim_enc_sda_oe_n   (sim_enc_sda_oe_n),
+        .sim_vga_scl_i      (sim_vga_scl_i),
+        .sim_vga_scl_oe_n   (sim_vga_scl_oe_n),
+        .sim_vga_sda_i      (sim_vga_sda_i),
+        .sim_vga_sda_oe_n   (sim_vga_sda_oe_n),
 `endif
         .dvi0_hsync        (dvi0_hsync),
         .dvi0_vsync        (dvi0_vsync),
@@ -223,7 +289,10 @@ module panomac_g2_sim_top #(
         .dbg_asc_pcm_l     (dbg_asc_pcm_l),
         .dbg_asc_pcm_r     (dbg_asc_pcm_r),
         .dbg_asc_sample_tick (dbg_asc_sample_tick),
-        .dbg_usb_dma_busy  (dbg_usb_dma_busy)
+        .dbg_usb_dma_busy  (dbg_usb_dma_busy),
+        .dbg_sonic_irq     (dbg_sonic_irq),
+        .dbg_eth_irq       (dbg_eth_irq),
+        .dbg_fpu_busy      (dbg_fpu_busy)
     );
 
 endmodule

@@ -252,7 +252,7 @@ static void run_suite(fpu_ctx_t *ctx, uint8_t use_hw)
         check_close("FMOVEM.X FP5==FP1", ctx->fp[5], 99.0, 1e-15);
     }
 
-    /* 7. FSAVE / FRESTORE / FNOP (Gestalt('fpu ') pattern -> 0x1F38) */
+    /* 7. FSAVE / FRESTORE / FNOP (68882 -> 0x1F38, 68040 -> 0x4100/0x4160/0x0000) */
     {
         ctx->frame.a[7] = 0x8800u;
         const uint16_t fnop[]  = { 0xF280u, 0x0000u };
@@ -264,6 +264,28 @@ static void run_suite(fpu_ctx_t *ctx, uint8_t use_hw)
         assert(fpu_host_read16(0x8800u - 60u) == 0x1F38u);
         run_insn(ctx, frest, 1);
         assert(ctx->frame.a[7] == 0x8800u);
+
+        ctx->is_040 = 1u;
+        ctx->idle = 1u;
+        run_insn(ctx, fsave, 1);
+        assert(ctx->frame.a[7] == 0x8800u - 4u);
+        assert(fpu_host_read32(0x8800u - 4u) == 0x41000000u);
+        run_insn(ctx, frest, 1);
+        assert(ctx->frame.a[7] == 0x8800u && ctx->idle == 1u);
+
+        ctx->frame.a[7] = 0x8700u;
+        fpu_host_write32(0x8700u, 0x41600000u); /* 68040 busy frame: 4 + 0x60 */
+        run_insn(ctx, frest, 1);
+        assert(ctx->frame.a[7] == 0x8764u && ctx->idle == 1u);
+
+        ctx->idle = 0u;
+        ctx->frame.a[7] = 0x8800u;
+        run_insn(ctx, fsave, 1);
+        assert(ctx->frame.a[7] == 0x8800u - 4u);
+        assert(fpu_host_read32(0x8800u - 4u) == 0x00000000u);
+        run_insn(ctx, frest, 1);
+        assert(ctx->frame.a[7] == 0x8800u && ctx->idle == 0u);
+        ctx->is_040 = 0u;
     }
 
     /* 8. FREM & FPSR quotient byte (matching PACK 4 test) */

@@ -386,14 +386,13 @@ module ddr2_phy_s6 #(
             // - DQS         : ODDR2 (C0=clk_100, C1=~clk_100) aligned with CK
             // - DQ / DM     : ODDR2 (C0=~clk_100_90, C1=clk_100_90) center-aligned
             //                 with 2.5 ns setup & 2.5 ns hold on both DQS edges
-            // - Read DQ     : IDDR2 (C0=clk_100_rd, C1=~clk_100_rd) where
-            //                 rd_tap[2] selects 0/180 vs 90/270 deg and
+            // - Read DQ     : IDDR2 (C0=~clk_100_90, C1=clk_100_90) sharing exact
+            //                 PINFEED clock pair with ODDR2 (Spartan-6 IOB rule);
             //                 rd_tap[1:0] selects half-cycle (5 ns) tap.
             // =================================================================
 
             wire clk_100_n    = ~clk_100;
             wire clk_100_90_n = ~clk_100_90;
-            wire clk_100_rd_n = ~clk_100_rd;
 
 `ifdef SIMULATION
             assign ddr2a_ck_p = clk_100;
@@ -416,6 +415,73 @@ module ddr2_phy_s6 #(
             );
 `endif
 
+            // -----------------------------------------------------------------
+            // Replicated Per-Bank posedge clk_100 Pre-Stage
+            // Bakes !rst_ddr_n here so downstream negedge clk_100 and clk_100_90
+            // IOB FFs / ODDR2s have zero LUTs and .R(0)/.S(0) (clears c100 & c100_90).
+            // -----------------------------------------------------------------
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_cke_p    = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_odt_p    = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_ras_n_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_cas_n_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_we_n_p   = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [2:0]  a_ba_p     = 3'b000;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [12:0] a_a_p      = 13'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_dqs_hi_p = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        a_dqs_t_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  a_dm0_p    = 2'b11;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  a_dm1_p    = 2'b11;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [15:0] a_dq0_p    = 16'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [15:0] a_dq1_p    = 16'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  a_dq_t_p   = 2'b11;
+
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_cke_p    = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_odt_p    = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_ras_n_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_cas_n_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_we_n_p   = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [2:0]  b_ba_p     = 3'b000;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [12:0] b_a_p      = 13'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_dqs_hi_p = 1'b0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg        b_dqs_t_p  = 1'b1;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  b_dm0_p    = 2'b11;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  b_dm1_p    = 2'b11;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [15:0] b_dq0_p    = 16'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [15:0] b_dq1_p    = 16'd0;
+            (* equivalent_register_removal = "no", keep = "true" *) reg [1:0]  b_dq_t_p   = 2'b11;
+
+            always @(posedge clk_100) begin
+                a_cke_p    <= rst_ddr_n ? cmd_cke   : 1'b0;
+                a_odt_p    <= rst_ddr_n ? cmd_odt   : 1'b0;
+                a_ras_n_p  <= rst_ddr_n ? cmd_ras_n : 1'b1;
+                a_cas_n_p  <= rst_ddr_n ? cmd_cas_n : 1'b1;
+                a_we_n_p   <= rst_ddr_n ? cmd_we_n  : 1'b1;
+                a_ba_p     <= rst_ddr_n ? cmd_ba    : 3'b000;
+                a_a_p      <= rst_ddr_n ? cmd_a     : 13'd0;
+                a_dqs_hi_p <= rst_ddr_n ? wr_dqs_hi : 1'b0;
+                a_dqs_t_p  <= (~rst_ddr_n) | (~wr_dqs_oe);
+                a_dm0_p    <= {2{~rst_ddr_n}} | wr_dm0[1:0];
+                a_dm1_p    <= {2{~rst_ddr_n}} | wr_dm1[1:0];
+                a_dq0_p    <= wr_dq0[15:0];
+                a_dq1_p    <= wr_dq1[15:0];
+                a_dq_t_p   <= {2{(~rst_ddr_n) | (~wr_dq_oe)}};
+
+                b_cke_p    <= rst_ddr_n ? cmd_cke   : 1'b0;
+                b_odt_p    <= rst_ddr_n ? cmd_odt   : 1'b0;
+                b_ras_n_p  <= rst_ddr_n ? cmd_ras_n : 1'b1;
+                b_cas_n_p  <= rst_ddr_n ? cmd_cas_n : 1'b1;
+                b_we_n_p   <= rst_ddr_n ? cmd_we_n  : 1'b1;
+                b_ba_p     <= rst_ddr_n ? cmd_ba    : 3'b000;
+                b_a_p      <= rst_ddr_n ? cmd_a     : 13'd0;
+                b_dqs_hi_p <= rst_ddr_n ? wr_dqs_hi : 1'b0;
+                b_dqs_t_p  <= (~rst_ddr_n) | (~wr_dqs_oe);
+                b_dm0_p    <= {2{~rst_ddr_n}} | wr_dm0[3:2];
+                b_dm1_p    <= {2{~rst_ddr_n}} | wr_dm1[3:2];
+                b_dq0_p    <= wr_dq0[31:16];
+                b_dq1_p    <= wr_dq1[31:16];
+                b_dq_t_p   <= {2{(~rst_ddr_n) | (~wr_dq_oe)}};
+            end
+
             // Replicated per-bank Command / Address registers on negedge clk_100
             (* IOB = "TRUE", keep = "true" *) reg        a_cke_r   = 1'b0;
             (* IOB = "TRUE", keep = "true" *) reg        a_odt_r   = 1'b0;
@@ -434,19 +500,12 @@ module ddr2_phy_s6 #(
             (* IOB = "TRUE", keep = "true" *) reg [12:0] b_a_r     = 13'd0;
 
             always @(negedge clk_100) begin
-                if (!rst_ddr_n) begin
-                    a_cke_r   <= 1'b0; a_odt_r <= 1'b0; a_ras_n_r <= 1'b1;
-                    a_cas_n_r <= 1'b1; a_we_n_r <= 1'b1; a_ba_r <= 3'b000; a_a_r <= 13'd0;
-                    b_cke_r   <= 1'b0; b_odt_r <= 1'b0; b_ras_n_r <= 1'b1;
-                    b_cas_n_r <= 1'b1; b_we_n_r <= 1'b1; b_ba_r <= 3'b000; b_a_r <= 13'd0;
-                end else begin
-                    a_cke_r   <= cmd_cke;   a_odt_r   <= cmd_odt;
-                    a_ras_n_r <= cmd_ras_n; a_cas_n_r <= cmd_cas_n; a_we_n_r <= cmd_we_n;
-                    a_ba_r    <= cmd_ba;    a_a_r     <= cmd_a;
-                    b_cke_r   <= cmd_cke;   b_odt_r   <= cmd_odt;
-                    b_ras_n_r <= cmd_ras_n; b_cas_n_r <= cmd_cas_n; b_we_n_r <= cmd_we_n;
-                    b_ba_r    <= cmd_ba;    b_a_r     <= cmd_a;
-                end
+                a_cke_r   <= a_cke_p;   a_odt_r   <= a_odt_p;
+                a_ras_n_r <= a_ras_n_p; a_cas_n_r <= a_cas_n_p; a_we_n_r <= a_we_n_p;
+                a_ba_r    <= a_ba_p;    a_a_r     <= a_a_p;
+                b_cke_r   <= b_cke_p;   b_odt_r   <= b_odt_p;
+                b_ras_n_r <= b_ras_n_p; b_cas_n_r <= b_cas_n_p; b_we_n_r <= b_we_n_p;
+                b_ba_r    <= b_ba_p;    b_a_r     <= b_a_p;
             end
 
             assign ddr2a_cke   = a_cke_r;   assign ddr2a_odt   = a_odt_r;
@@ -467,13 +526,8 @@ module ddr2_phy_s6 #(
             reg dqs_o_sim = 1'b0;
             reg dqs_t_sim = 1'b1;
             always @(posedge clk_100) begin
-                if (!rst_ddr_n) begin
-                    dqs_o_sim <= 1'b0;
-                    dqs_t_sim <= 1'b1;
-                end else begin
-                    dqs_o_sim <= wr_dqs_hi;
-                    dqs_t_sim <= ~wr_dqs_oe;
-                end
+                dqs_o_sim <= a_dqs_hi_p;
+                dqs_t_sim <= a_dqs_t_p;
             end
             always @(negedge clk_100) begin
                 if (rst_ddr_n)
@@ -488,25 +542,15 @@ module ddr2_phy_s6 #(
             reg        dq_t_sim   = 1'b1;
 
             always @(negedge clk_100_90) begin
-                if (!rst_ddr_n) begin
-                    dq_o_sim <= 32'd0;
-                    dq1_hold <= 32'd0;
-                    dm_o_sim <= 4'b1111;
-                    dm1_hold <= 4'b1111;
-                    dq_t_sim <= 1'b1;
-                end else begin
-                    dq_o_sim <= wr_dq0;
-                    dq1_hold <= wr_dq1;
-                    dm_o_sim <= wr_dm0;
-                    dm1_hold <= wr_dm1;
-                    dq_t_sim <= ~wr_dq_oe;
-                end
+                dq_o_sim <= {b_dq0_p, a_dq0_p};
+                dq1_hold <= {b_dq1_p, a_dq1_p};
+                dm_o_sim <= {b_dm0_p, a_dm0_p};
+                dm1_hold <= {b_dm1_p, a_dm1_p};
+                dq_t_sim <= a_dq_t_p[0];
             end
             always @(posedge clk_100_90) begin
-                if (rst_ddr_n) begin
-                    dq_o_sim <= dq1_hold;
-                    dm_o_sim <= dm1_hold;
-                end
+                dq_o_sim <= dq1_hold;
+                dm_o_sim <= dm1_hold;
             end
 
             assign ddr2a_dm = dm_o_sim[1:0];
@@ -528,15 +572,17 @@ module ddr2_phy_s6 #(
 
             wire [31:0] dq_i = {ddr2b_dq, ddr2a_dq};
 
-            // IDDR2 DDR_ALIGNMENT="C0" behavioral equivalent (C0=clk_100_rd, C1=~clk_100_rd)
+            // IDDR2 DDR_ALIGNMENT="C0" behavioral equivalent (C0=~clk_100_90, C1=clk_100_90)
+            // C1 (posedge clk_100_90) captures earlier beat into Q1;
+            // C0 (negedge clk_100_90) captures later beat into Q0 and aligns Q1 to C0.
             reg [31:0] q0_sim  = 32'd0;
-            reg [31:0] q1_neg  = 32'd0;
+            reg [31:0] q1_pos  = 32'd0;
             reg [31:0] q1_sim  = 32'd0;
-            always @(negedge clk_100_rd)
-                q1_neg <= dq_i;
-            always @(posedge clk_100_rd) begin
+            always @(posedge clk_100_90)
+                q1_pos <= dq_i;
+            always @(negedge clk_100_90) begin
                 q0_sim <= dq_i;
-                q1_sim <= q1_neg;
+                q1_sim <= q1_pos;
             end
             assign q0_raw = q0_sim;
             assign q1_raw = q1_sim;
@@ -548,12 +594,18 @@ module ddr2_phy_s6 #(
             genvar b;
             for (b = 0; b < 4; b = b + 1) begin : gen_byte_pads100
                 wire dqs_o_q, dqs_t_q, dqs_i_unused;
+                wire dqs_hi_src = (b < 2) ? a_dqs_hi_p : b_dqs_hi_p;
+                wire dqs_t_src  = (b < 2) ? a_dqs_t_p  : b_dqs_t_p;
+                wire dm0_src    = (b < 2) ? a_dm0_p[b] : b_dm0_p[b - 2];
+                wire dm1_src    = (b < 2) ? a_dm1_p[b] : b_dm1_p[b - 2];
                 ODDR2 #(.DDR_ALIGNMENT("C0"), .INIT(1'b0), .SRTYPE("ASYNC")) u_dqs_oddr (
                     .Q(dqs_o_q), .C0(clk_100), .C1(clk_100_n), .CE(1'b1),
-                    .D0(wr_dqs_hi), .D1(1'b0), .R(1'b0), .S(1'b0)
+                    .D0(dqs_hi_src), .D1(1'b0), .R(1'b0), .S(1'b0)
                 );
-                (* IOB = "TRUE", keep = "true" *) FDSE #(.INIT(1'b1)) u_dqs_t_ff (
-                    .C(clk_100), .CE(1'b1), .S(!rst_ddr_n), .D(~wr_dqs_oe), .Q(dqs_t_q)
+                ODDR2 #(.DDR_ALIGNMENT("C0"), .INIT(1'b1), .SRTYPE("ASYNC")) u_dqs_t_oddr (
+                    .Q(dqs_t_q), .C0(clk_100), .C1(clk_100_n), .CE(1'b1),
+                    .D0(dqs_t_src), .D1(dqs_t_src),
+                    .R(1'b0), .S(1'b0)
                 );
                 if (b < 2) begin : gen_dqs_a
                     IOBUFDS #(.IOSTANDARD("DIFF_SSTL18_II")) u_dqs_a (
@@ -569,23 +621,28 @@ module ddr2_phy_s6 #(
 
                 ODDR2 #(.DDR_ALIGNMENT("C0"), .INIT(1'b1), .SRTYPE("ASYNC")) u_dm_oddr (
                     .Q(dm_pad[b]), .C0(clk_100_90_n), .C1(clk_100_90), .CE(1'b1),
-                    .D0(wr_dm0[b]), .D1(wr_dm1[b]), .R(1'b0), .S(!rst_ddr_n)
+                    .D0(dm0_src), .D1(dm1_src), .R(1'b0), .S(1'b0)
                 );
             end
 
             genvar i;
             for (i = 0; i < 32; i = i + 1) begin : gen_dq_pads100
                 wire dq_i_pin, dq_o_q, dq_t_q;
+                wire dq0_src  = (i < 16) ? a_dq0_p[i]      : b_dq0_p[i - 16];
+                wire dq1_src  = (i < 16) ? a_dq1_p[i]      : b_dq1_p[i - 16];
+                wire dq_t_src = (i < 16) ? a_dq_t_p[i>>3]  : b_dq_t_p[(i-16)>>3];
                 ODDR2 #(.DDR_ALIGNMENT("C0"), .INIT(1'b0), .SRTYPE("ASYNC")) u_dq_oddr (
                     .Q(dq_o_q), .C0(clk_100_90_n), .C1(clk_100_90), .CE(1'b1),
-                    .D0(wr_dq0[i]), .D1(wr_dq1[i]), .R(1'b0), .S(1'b0)
+                    .D0(dq0_src), .D1(dq1_src), .R(1'b0), .S(1'b0)
                 );
-                (* IOB = "TRUE", keep = "true" *) FDSE #(.INIT(1'b1)) u_dq_t_ff (
-                    .C(clk_100_90_n), .CE(1'b1), .S(!rst_ddr_n), .D(~wr_dq_oe), .Q(dq_t_q)
+                ODDR2 #(.DDR_ALIGNMENT("C0"), .INIT(1'b1), .SRTYPE("ASYNC")) u_dq_t_oddr (
+                    .Q(dq_t_q), .C0(clk_100_90_n), .C1(clk_100_90), .CE(1'b1),
+                    .D0(dq_t_src), .D1(dq_t_src),
+                    .R(1'b0), .S(1'b0)
                 );
                 IDDR2 #(.DDR_ALIGNMENT("C0"), .INIT_Q0(1'b0), .INIT_Q1(1'b0), .SRTYPE("ASYNC")) u_dq_iddr (
                     .Q0(q0_raw[i]), .Q1(q1_raw[i]),
-                    .C0(clk_100_rd), .C1(clk_100_rd_n), .CE(1'b1),
+                    .C0(clk_100_90_n), .C1(clk_100_90), .CE(1'b1),
                     .D(dq_i_pin), .R(1'b0), .S(1'b0)
                 );
                 if (i < 16) begin : gen_dq_a
@@ -601,16 +658,25 @@ module ddr2_phy_s6 #(
 `endif
 
             // -----------------------------------------------------------------
-            // Re-time IDDR2 outputs into clk_100 & align half-cycle pair via rd_tap[1:0]
+            // Re-time IDDR2 outputs (launched at negedge clk_100_90 = 7.5 ns)
+            // via negedge clk_100 (7.5 ns setup margin!) into clk_100, then
+            // align half-cycle pair via rd_tap[1:0].
+            // Q1 holds earlier beat (2.5 ns); Q0 holds later beat (7.5 ns).
             // -----------------------------------------------------------------
+            reg [31:0] pn_q0 = 32'd0, pn_q1 = 32'd0;
             reg [31:0] p0_q0 = 32'd0, p0_q1 = 32'd0;
             reg [31:0] p1_q0 = 32'd0, p1_q1 = 32'd0;
             reg [31:0] p2_q0 = 32'd0, p2_q1 = 32'd0;
             reg [31:0] p3_q0 = 32'd0;
 
+            always @(negedge clk_100) begin
+                pn_q0 <= q1_raw;
+                pn_q1 <= q0_raw;
+            end
+
             always @(posedge clk_100) begin
-                p0_q0 <= q0_raw;
-                p0_q1 <= q1_raw;
+                p0_q0 <= pn_q0;
+                p0_q1 <= pn_q1;
                 p1_q0 <= p0_q0;
                 p1_q1 <= p0_q1;
                 p2_q0 <= p1_q0;
@@ -622,10 +688,10 @@ module ddr2_phy_s6 #(
             reg [31:0] rd_q1_mux = 32'd0;
             always @(*) begin
                 case (rd_tap[1:0])
-                    2'd0:    begin rd_q0_mux = p3_q0; rd_q1_mux = p2_q1; end
-                    2'd1:    begin rd_q0_mux = p2_q1; rd_q1_mux = p2_q0; end
-                    2'd2:    begin rd_q0_mux = p2_q0; rd_q1_mux = p1_q1; end
-                    default: begin rd_q0_mux = p1_q1; rd_q1_mux = p1_q0; end
+                    2'd0:    begin rd_q0_mux = p2_q0; rd_q1_mux = p2_q1; end
+                    2'd1:    begin rd_q0_mux = p2_q1; rd_q1_mux = p1_q0; end
+                    2'd2:    begin rd_q0_mux = p1_q0; rd_q1_mux = p1_q1; end
+                    default: begin rd_q0_mux = p1_q1; rd_q1_mux = p0_q0; end
                 endcase
             end
 

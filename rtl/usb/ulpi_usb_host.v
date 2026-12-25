@@ -464,8 +464,8 @@ module ulpi_usb_host #(
                           (u_tx_idx[1:0] == 2'd1) ? tx_word_q[15:8]  :
                           (u_tx_idx[1:0] == 2'd2) ? tx_word_q[23:16] :
                                                     tx_word_q[31:24];
-    (* KEEP = "TRUE" *) wire       ulpi_bus_idle = !ulpi_dir && !ulpi_dir_q;
-    (* KEEP = "TRUE" *) wire       ulpi_tx_adv   = ulpi_bus_idle && ulpi_nxt;
+    wire       ulpi_bus_idle = !ulpi_dir && !ulpi_dir_q;
+    wire       ulpi_tx_adv   = ulpi_bus_idle && ulpi_nxt;
     (* KEEP = "TRUE" *) wire [7:0] tx_cur_b_k    = tx_cur_b;
     wire [15:0] tx_crc_nxt = usb_crc16_byte(u_tx_crc16, tx_cur_b_k);
     wire [15:0] tx_fcs     = ~u_tx_crc16;

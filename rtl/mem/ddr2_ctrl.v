@@ -86,7 +86,7 @@ module ddr2_ctrl #(
         WAIT_TRFC = IS_100 ? 4'd11 : 4'd5, // >=105 ns (512Mb DDR2)
         WAIT_TMRD = IS_100 ? 4'd2  : 4'd1, // >=2 tCK
         WAIT_TWR  = IS_100 ? 4'd3  : 4'd2, // >=15 ns write recovery
-        WAIT_RD   = IS_100 ? 4'd7  : 4'd5; // CL=3 + PHY pipeline latency
+        WAIT_RD   = IS_100 ? 4'd8  : 4'd5; // CL=3 + PHY pipeline latency
 
     // EMR1 = 0x0001 (DLL Disabled <= 125 MHz, AL=0)
     // MR   = 0x0432 (WR=3 tCK, CL=3, Sequential, BL=4)
@@ -699,7 +699,7 @@ module ddr2_ctrl #(
                             stream_col     <= req_addr_r[11:2];
                             if (IS_100) begin
                                 stream_cmd_end <= (req_stream_r == 2'd2) ? 8'd124 : 8'd60;
-                                stream_end_cyc <= (req_stream_r == 2'd2) ? 8'd136 : 8'd72;
+                                stream_end_cyc <= (req_stream_r == 2'd2) ? 8'd137 : 8'd73;
                             end else begin
                                 stream_cmd_end <= (req_stream_r == 2'd2) ? 8'd62 : 8'd30;
                                 stream_end_cyc <= (req_stream_r == 2'd2) ? 8'd70 : 8'd38;
@@ -836,15 +836,15 @@ module ddr2_ctrl #(
                             cmd_a      <= {3'b000, stream_col};
                             stream_col <= stream_col + 10'd4;
                         end
-                        if (stream_cyc >= 8'd9) begin
-                            if (stream_cyc[1:0] == 2'd1) begin
+                        if (stream_cyc >= 8'd10) begin
+                            if (stream_cyc[1:0] == 2'd2) begin
                                 wide_buf0[wide_tog_ddr] <= rd_dq0;
                                 wide_buf1[wide_tog_ddr] <= rd_dq1;
                                 wide_tog_ddr            <= ~wide_tog_ddr;
-                            end else if (stream_cyc[1:0] == 2'd2) begin
+                            end else if (stream_cyc[1:0] == 2'd3) begin
                                 wide_hold0 <= rd_dq0;
                                 wide_hold1 <= rd_dq1;
-                            end else if (stream_cyc[1:0] == 2'd3) begin
+                            end else if (stream_cyc[1:0] == 2'd0) begin
                                 wide_buf0[wide_tog_ddr] <= wide_hold0;
                                 wide_buf1[wide_tog_ddr] <= wide_hold1;
                                 wide_tog_ddr            <= ~wide_tog_ddr;

@@ -13,7 +13,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Complete** |
-| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; M5b HW MMU, M5c HW FPU, M5d Clean-Room 68040 Core | **In Progress** |
+| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; **M5b HW 68040 MMU (`HW_MMU=1`) Complete**; M5c HW FPU, M5d Clean-Room 68040 Core | **In Progress** |
 
 ---
 
@@ -88,7 +88,19 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
     - `g2b SONIC dh1 d100` (`xc6slx150-2-fgg484`): `3,462,812 B`, `12,904` FFs (`7%`), `23,960` LUTs (`26%`), `8,248` slices (`35%`), `50` RAMB16 + `5` RAMB8, min period `38.342 ns` (`26.1 MHz`).
     - `g2c SONIC dh1 d100` (`xc6slx100-3-fgg484`): `2,871,636 B`, `12,920` FFs (`10%`), `23,744` LUTs (`37%`), `8,121` slices (`51%`), `50` RAMB16 + `5` RAMB8, min period `33.106 ns` (`30.2 MHz`).
 
-### M5b–M5d — Remaining Stretch Goals
-1. **M5b — Hardware 68040 Table-Walking MMU:** ATC + page table walker enabling Mac OS Virtual Memory.
-2. **M5c — Hardware 68040 FPU Core:** Native IEEE extended-precision pipeline replacing Line-F emulation.
-3. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus.
+### M5b — Hardware 68040 Table-Walking MMU (`HW_MMU=1`) — **Complete**
+- Exported MC68040 MMU control/op ports from `rtl/third_party/tg68k/TG68KdotC_Kernel.vhd` (`urp_040_out`, `srp_040_out`, `itt0_040_out`, `itt1_040_out`, `dtt0_040_out`, `dtt1_040_out`, `dfc_out`, `c040_mmu_op[2:0]`, `hw_mmu_en`, `mmusr_040_we`, `mmusr_040_in`) and decoded all `0xF5xx` `PFLUSH*`/`PTEST*` pulses; updated `sim/tb/tb_tg68k_040.v`.
+- Added pure MC68040 table-walking MMU (`rtl/mac/mac_mmu68040.v`): `0`-cycle bypass when `!hw_mmu_en || !tc[15]`, `ITT0/1` & `DTT0/1` TTR matching (with `CI` and `W` fault), 32-entry 2-way ATC (`16 sets × 2 ways`, LRU, `0` extra BRAMs), 3-level `4 KB` / `8 KB` page walk (`URP`/`SRP`, indirect descriptors, `U`/`M` writeback, `W`/`S`/invalid/walk-BERR faults), all 4 `PFLUSH*` variants (`G=1` preserved on `PFLUSHN`/`PFLUSHAN`), and `PTESTR/W` writing 32-bit `MMUSR_040`.
+- Wired `mac_mmu68040` into `rtl/top/panomac_g2_soc.v` (`HW_MMU=1`, `SYS_ID[26]=0x0400_0000`, `u_l1_cache` walk port mux, `mmu_ci` cacheability gating, `bus_active_phys`, `mmu_fault` in `sel_fault`, `cpu_clkena` stall on `mmu_busy`, `$0CB2` snoop relaxed to `!cpu_nuds`), `rtl/top/panomac_g2_top.v`, `sim/verilator/panomac_g2_sim_top.v`, and `Makefile`. Added `pano_mmio_bypass` for PanoMac's custom board-control/RAMDisk window (`$50FF_xxxx` and 24-bit `$00FF_xxxx` -> `$50FF_xxxx`, CI) outside Apple's unpatched Quadra 800 ROM MMU tables.
+- **Verification:**
+  - `make test-tg68k-040`: **PASS** (`PFLUSH(2)/PTEST(2)`, `cyc=675`).
+  - `make test-mmu68040-unit` (`sim/tb/tb_mac_mmu68040.v`): **PASS** (`walks=24 hits=6 faults=8 pflush=7 ptest=4`).
+  - Regressions & compliance: `test-slotc-vid-unit`, `test-m0-unit`, `test-m2-g2-unit`, `test-m3-g2-unit`, `test-sonic-unit`, `check-decl-roms` (37 files), `check-licenses` (142 files), `check-privacy` (202 files): **PASS**.
+  - Verilator M5b (`sim/verilator/tb_panomac_g2_m5b.cpp`, `HW_MMU=1`, `ETH_MODE=0`, `DUAL_HEAD=0`, `m6_usb_hd.img`, 165M cycles): **PASS** (`boot_done=1`, `max_TC=0xC000`, `cur_TC=0xC000`, `SRP=0x03FEEA00`, `mmu_walks=138,862`, `mmu_atc_hits=23,741,225`, `mmu_faults=0`, `mmu_pflush=18,064`, `mmu_ptest=121`, `dafb_wr=328,208`, `frames=196`, `depth=3`, `nz_px=153,567`, `black_errs=0`, `eth_rst_dropped=0`). `m5b_g2_640x480.png` visually verified (8bpp rounded-corner desktop + arrow cursor).
+  - Xilinx ISE 14.7 (`HW_MMU=1`, **`Timing errors: 0  Score: 0  (Setup/Max: 0, Hold: 0)`**, 0 DRC errors):
+    - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,375,086 B`, `13,222` FFs (`7%`), `24,654` LUTs (`26%`), `8,415` slices (`36%`), `48` RAMB16 + `4` RAMB8; `clk_25=39.794 ns (25.13 MHz)`, `clk_100=9.886 ns`, `clk_100_90=7.245 ns`, `clk_125=7.928 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=15.856 ns`.
+    - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `2,968,030 B`, `13,220` FFs (`10%`), `24,671` LUTs (`38%`), `8,498` slices (`53%`), `48` RAMB16 + `4` RAMB8; `clk_25=39.358 ns (25.41 MHz)`, `clk_100=9.013 ns`, `clk_100_90=5.484 ns`, `clk_125=6.658 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=11.060 ns`.
+
+### M5c–M5d — Remaining Stretch Goals
+1. **M5c — Hardware 68040 FPU Core:** Native IEEE extended-precision pipeline replacing Line-F emulation.
+2. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus.

@@ -14,9 +14,10 @@ module tb_tg68k_040;
     wire [15:0] data_write;
     wire        nWr, nUDS, nLDS, longword, nResetOut, clr_berr, skipFetch, pmmu_op;
     wire [1:0]  busstate;
-    wire [2:0]  FC, c040_cache_op;
+    wire [2:0]  FC, c040_cache_op, dfc_out, c040_mmu_op;
     wire [1:0]  c040_cache_scope;
     wire [31:0] regin_out, VBR_out, c040_cache_addr;
+    wire [31:0] urp_040_out, srp_040_out, itt0_040_out, itt1_040_out, dtt0_040_out, dtt1_040_out;
     wire [3:0]  CACR_out;
     wire [15:0] tc_040_out;
 
@@ -33,6 +34,9 @@ module tb_tg68k_040;
         .CPU              (2'b11),
         .pmmu_stub_en     (1'b1),
         .cpu_040_en       (1'b1),
+        .hw_mmu_en        (1'b0),
+        .mmusr_040_we     (1'b0),
+        .mmusr_040_in     (32'd0),
         .addr_out         (addr_out),
         .data_write       (data_write),
         .nWr              (nWr),
@@ -51,7 +55,15 @@ module tb_tg68k_040;
         .c040_cache_op    (c040_cache_op),
         .c040_cache_scope (c040_cache_scope),
         .c040_cache_addr  (c040_cache_addr),
-        .tc_040_out       (tc_040_out)
+        .tc_040_out       (tc_040_out),
+        .urp_040_out      (urp_040_out),
+        .srp_040_out      (srp_040_out),
+        .itt0_040_out     (itt0_040_out),
+        .itt1_040_out     (itt1_040_out),
+        .dtt0_040_out     (dtt0_040_out),
+        .dtt1_040_out     (dtt1_040_out),
+        .dfc_out          (dfc_out),
+        .c040_mmu_op      (c040_mmu_op)
     );
 
     reg [15:0] mem [0:32767]; // 64 KB
@@ -59,6 +71,8 @@ module tb_tg68k_040;
     reg        got_status = 1'b0;
     integer    cinv_cnt = 0;
     integer    cpush_cnt = 0;
+    integer    pflush_cnt = 0;
+    integer    ptest_cnt = 0;
     reg        saw_line_addr = 1'b0;
     integer    cyc = 0;
     integer    f, idx;
@@ -87,6 +101,10 @@ module tb_tg68k_040;
             if (c040_cache_scope == 2'b01 && c040_cache_addr == 32'h0000_3450)
                 saw_line_addr <= 1'b1;
         end
+        if (nReset && c040_mmu_op != 3'b000) begin
+            if (c040_mmu_op <= 3'b100) pflush_cnt <= pflush_cnt + 1;
+            else                       ptest_cnt  <= ptest_cnt + 1;
+        end
         if (nReset && busstate == 2'b11 && !nWr) begin
             if (addr_out == 32'h0000_E000)
                 status_val[31:16] <= data_write;
@@ -102,11 +120,11 @@ module tb_tg68k_040;
 
         if (got_status) begin
             if (status_val === 32'h0000_600D) begin
-                if (cinv_cnt == 2 && cpush_cnt == 2 && saw_line_addr) begin
-                    $display("PASS: tb_tg68k_040 (MOVEC/CAAR/CINV/CPUSH/PFLUSH/PTEST/MOVE16/Fmt$7/LineF, cyc=%0d)", cyc);
+                if (cinv_cnt == 2 && cpush_cnt == 2 && saw_line_addr && pflush_cnt > 0 && ptest_cnt > 0) begin
+                    $display("PASS: tb_tg68k_040 (MOVEC/CAAR/CINV/CPUSH/PFLUSH(%0d)/PTEST(%0d)/MOVE16/Fmt$7/LineF, cyc=%0d)", pflush_cnt, ptest_cnt, cyc);
                     $finish;
                 end else begin
-                    $display("FAIL: cache op counters cinv=%0d cpush=%0d line_addr=%0d", cinv_cnt, cpush_cnt, saw_line_addr);
+                    $display("FAIL: op counters cinv=%0d cpush=%0d line_addr=%0d pflush=%0d ptest=%0d", cinv_cnt, cpush_cnt, saw_line_addr, pflush_cnt, ptest_cnt);
                     $fatal(1);
                 end
             end else begin

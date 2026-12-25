@@ -17,7 +17,8 @@ module panomac_g2_soc #(
     parameter integer CPU_CLK_MHZ   = 50,
     parameter integer MEM_ADDR_W    = 27,
     parameter integer DUAL_HEAD     = 0,
-    parameter integer ETH_MODE      = 0  // 0=SONIC stub, 1=NuBus .ENET
+    parameter integer ETH_MODE      = 0, // 0=SONIC stub, 1=NuBus .ENET
+    parameter integer HW_MMU        = 1  // 1=Hardware MC68040 table-walking MMU
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -181,7 +182,18 @@ module panomac_g2_soc #(
     output wire                  dbg_usb_dma_busy,
     output wire                  dbg_sonic_irq,
     output wire                  dbg_eth_irq,
-    output wire                  dbg_fpu_busy
+    output wire                  dbg_fpu_busy,
+    output wire [31:0]           dbg_urp_040,
+    output wire [31:0]           dbg_srp_040,
+    output wire [31:0]           dbg_itt0_040,
+    output wire [31:0]           dbg_itt1_040,
+    output wire [31:0]           dbg_dtt0_040,
+    output wire [31:0]           dbg_dtt1_040,
+    output wire [31:0]           dbg_mmu_walks,
+    output wire [31:0]           dbg_mmu_atc_hits,
+    output wire [31:0]           dbg_mmu_faults,
+    output wire [31:0]           dbg_mmu_pflush,
+    output wire [31:0]           dbg_mmu_ptest
 );
 
     // G2 Rev B/C: Marvell 88E1119R CLK125 feeds Y13; NEVER assert eth_rst_n low.
@@ -307,6 +319,16 @@ module panomac_g2_soc #(
     wire [1:0]  c040_cache_scope;
     wire [31:0] c040_cache_addr;
     wire [15:0] tc_040_out;
+    wire [31:0] urp_040_out;
+    wire [31:0] srp_040_out;
+    wire [31:0] itt0_040_out;
+    wire [31:0] itt1_040_out;
+    wire [31:0] dtt0_040_out;
+    wire [31:0] dtt1_040_out;
+    wire [2:0]  dfc_out;
+    wire [2:0]  c040_mmu_op;
+    wire        mmusr_040_we;
+    wire [31:0] mmusr_040_in;
 
     wire        cpu_clkena;
     wire [15:0] cpu_rdata_raw;
@@ -340,6 +362,12 @@ module panomac_g2_soc #(
     assign dbg_via1_irq      = via1_irq;
     assign dbg_via2_irq      = via2_irq;
     assign dbg_tc_040        = tc_040_out;
+    assign dbg_urp_040       = urp_040_out;
+    assign dbg_srp_040       = srp_040_out;
+    assign dbg_itt0_040      = itt0_040_out;
+    assign dbg_itt1_040      = itt1_040_out;
+    assign dbg_dtt0_040      = dtt0_040_out;
+    assign dbg_dtt1_040      = dtt1_040_out;
     assign dbg_c040_cache_op = c040_cache_op;
     assign dbg_cpu_wdata     = cpu_wdata;
     assign dbg_cpu_nwr       = cpu_nwr;
@@ -369,6 +397,9 @@ module panomac_g2_soc #(
         .CPU              (2'b11),
         .pmmu_stub_en     (reg_pmmu_stub_en),
         .cpu_040_en       (1'b1),
+        .hw_mmu_en        (HW_MMU != 0),
+        .mmusr_040_we     (mmusr_040_we),
+        .mmusr_040_in     (mmusr_040_in),
         .addr_out         (cpu_addr),
         .data_write       (cpu_wdata),
         .nWr              (cpu_nwr),
@@ -387,7 +418,15 @@ module panomac_g2_soc #(
         .c040_cache_op    (c040_cache_op),
         .c040_cache_scope (c040_cache_scope),
         .c040_cache_addr  (c040_cache_addr),
-        .tc_040_out       (tc_040_out)
+        .tc_040_out       (tc_040_out),
+        .urp_040_out      (urp_040_out),
+        .srp_040_out      (srp_040_out),
+        .itt0_040_out     (itt0_040_out),
+        .itt1_040_out     (itt1_040_out),
+        .dtt0_040_out     (dtt0_040_out),
+        .dtt1_040_out     (dtt1_040_out),
+        .dfc_out          (dfc_out),
+        .c040_mmu_op      (c040_mmu_op)
     );
 
     wire is_iack    = (cpu_fc == 3'b111);
@@ -396,6 +435,76 @@ module panomac_g2_soc #(
     wire is_write   = (cpu_busstate == 2'b11);
     wire we_hi      = is_write && !cpu_nuds;
     wire we_lo      = is_write && !cpu_nlds;
+
+    // PanoMac custom board-control & 32 KB paged-RAMDisk window ($50FF_xxxx in 32-bit,
+    // $00FF_xxxx in 24-bit) lies outside Apple's unpatched Quadra 800 ROM MMU tables,
+    // so bypass hardware MMU translation (translating $00FF_xxxx -> $50FF_xxxx, CI).
+    wire pano_mmio_32     = (cpu_addr[31:16] == 16'h50FF);
+    wire pano_mmio_24     = !reg_boot_overlay && !reg_mmu_32bit && (cpu_addr[31:16] == 16'h00FF);
+    wire pano_mmio_bypass = (HW_MMU != 0) && tc_040_out[15] && (pano_mmio_32 || pano_mmio_24);
+
+    // -------------------------------------------------------------------------
+    // Hardware MC68040 Table-Walking MMU (M5b)
+    // -------------------------------------------------------------------------
+    wire [31:0] mmu_phys_addr;
+    wire        mmu_ready_raw;
+    wire        mmu_busy;
+    wire        mmu_fault_raw;
+    wire        mmu_ci_raw;
+    wire        mmu_walk_req;
+    wire        mmu_walk_we;
+    wire [31:2] mmu_walk_addr;
+    wire [31:0] mmu_walk_wdata;
+    wire        mmu_walk_berr = mmu_walk_req && (mmu_walk_addr[31:26] != 6'd0);
+    wire        mmu_walk_ack;
+    wire [31:0] l1_rdata;
+
+    mac_mmu68040 u_hw_mmu (
+        .clk              (clk_50),
+        .rst_n            (rst_n),
+        .hw_mmu_en        (HW_MMU != 0),
+        .tc               (tc_040_out),
+        .urp              (urp_040_out),
+        .srp              (srp_040_out),
+        .itt0             (itt0_040_out),
+        .itt1             (itt1_040_out),
+        .dtt0             (dtt0_040_out),
+        .dtt1             (dtt1_040_out),
+        .dfc              (dfc_out),
+        .mmu_op           (c040_mmu_op),
+        .mmu_op_addr      (c040_cache_addr),
+        .req_valid        (bus_active && !pano_mmio_bypass),
+        .req_write        (is_write),
+        .req_addr         (cpu_addr),
+        .req_fc           (cpu_fc),
+        .cpu_clkena       (cpu_clkena),
+        .phys_addr        (mmu_phys_addr),
+        .mmu_ready        (mmu_ready_raw),
+        .mmu_busy         (mmu_busy),
+        .mmu_fault        (mmu_fault_raw),
+        .mmu_ci           (mmu_ci_raw),
+        .mmusr_we         (mmusr_040_we),
+        .mmusr_out        (mmusr_040_in),
+        .walk_req         (mmu_walk_req),
+        .walk_we          (mmu_walk_we),
+        .walk_addr        (mmu_walk_addr),
+        .walk_wdata       (mmu_walk_wdata),
+        .walk_ack         (mmu_walk_ack),
+        .walk_rdata       (l1_rdata),
+        .walk_berr        (mmu_walk_berr),
+        .dbg_mmu_walks    (dbg_mmu_walks),
+        .dbg_mmu_atc_hits (dbg_mmu_atc_hits),
+        .dbg_mmu_faults   (dbg_mmu_faults),
+        .dbg_mmu_pflush   (dbg_mmu_pflush),
+        .dbg_mmu_ptest    (dbg_mmu_ptest)
+    );
+
+    wire [31:0] phys_addr = pano_mmio_bypass ? {16'h50FF, cpu_addr[15:0]} : mmu_phys_addr;
+    wire        mmu_ready = pano_mmio_bypass ? 1'b1 : mmu_ready_raw;
+    wire        mmu_fault = pano_mmio_bypass ? 1'b0 : mmu_fault_raw;
+    wire        mmu_ci    = pano_mmio_bypass ? 1'b1 : mmu_ci_raw;
+
+    wire bus_active_phys = bus_active && mmu_ready && !mmu_fault;
 
     // -------------------------------------------------------------------------
     // Quadra 800 MMU Decoder (128 MB DDR2)
@@ -430,23 +539,23 @@ module panomac_g2_soc #(
     wire                  sel_slotE_usb;
     wire                  sel_berr;
 
-    assign dbg_slot_probe = bus_active && (
-        (reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15])
-            ? ((cpu_addr[31:24] >= 8'hF9) && (cpu_addr[31:24] <= 8'hFE))
-            : ((cpu_addr[23:20] >= 4'h9) && (cpu_addr[23:20] <= 4'hE))
+    assign dbg_slot_probe = bus_active_phys && (
+        ((HW_MMU != 0) || reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15])
+            ? ((phys_addr[31:24] >= 8'hF9) && (phys_addr[31:24] <= 8'hFE))
+            : ((phys_addr[23:20] >= 4'h9) && (phys_addr[23:20] <= 4'hE))
     );
 
     mac_q800_mmu #(
         .MEM_ADDR_W (MEM_ADDR_W),
         .DUAL_HEAD  (DUAL_HEAD)
     ) u_mmu (
-        .cpu_addr       (cpu_addr),
+        .cpu_addr       (phys_addr),
         .cpu_fc         (cpu_fc),
         .boot_overlay   (reg_boot_overlay),
         .rom_overlay    (reg_rom_overlay),
         .rom_wp         (reg_rom_wp),
         .cache_en       (reg_cache_en),
-        .mmu_en         (tc_040_out[15]),
+        .mmu_en         ((HW_MMU != 0) ? 1'b0 : tc_040_out[15]),
         .mmu_32bit      (reg_mmu_32bit),
         .slot_en        (reg_slot_en),
         .rd_page        (reg_rd_page),
@@ -501,9 +610,9 @@ module panomac_g2_soc #(
             boot_rom_word    <= 32'd0;
         end else if (boot_rom_pending) begin
             boot_rom_pending <= 1'b0;
-        end else if (bus_active && sel_boot_rom) begin
-            boot_rom_word    <= boot_rom[cpu_addr[11:2]];
-            boot_rom_half    <= cpu_addr[1];
+        end else if (bus_active_phys && sel_boot_rom) begin
+            boot_rom_word    <= boot_rom[phys_addr[11:2]];
+            boot_rom_half    <= phys_addr[1];
             boot_rom_pending <= 1'b1;
         end
     end
@@ -520,21 +629,21 @@ module panomac_g2_soc #(
     reg [7:0] boot_sram_rdata_lo = 8'd0;
     reg       boot_sram_pending  = 1'b0;
 
-    wire boot_sram_go = bus_active && sel_boot_sram && !boot_sram_pending;
+    wire boot_sram_go = bus_active_phys && sel_boot_sram && !boot_sram_pending;
 
     always @(posedge clk_50) begin
         if (boot_sram_go) begin
             if (we_hi)
-                boot_sram_hi[cpu_addr[10:1]] <= cpu_wdata[15:8];
-            boot_sram_rdata_hi <= boot_sram_hi[cpu_addr[10:1]];
+                boot_sram_hi[phys_addr[10:1]] <= cpu_wdata[15:8];
+            boot_sram_rdata_hi <= boot_sram_hi[phys_addr[10:1]];
         end
     end
 
     always @(posedge clk_50) begin
         if (boot_sram_go) begin
             if (we_lo)
-                boot_sram_lo[cpu_addr[10:1]] <= cpu_wdata[7:0];
-            boot_sram_rdata_lo <= boot_sram_lo[cpu_addr[10:1]];
+                boot_sram_lo[phys_addr[10:1]] <= cpu_wdata[7:0];
+            boot_sram_rdata_lo <= boot_sram_lo[phys_addr[10:1]];
         end
     end
 
@@ -560,7 +669,6 @@ module panomac_g2_soc #(
     wire [31:0]           l1_wdata;
     wire                  l1_is_wp;
     wire                  l1_ack;
-    wire [31:0]           l1_rdata;
     wire                  ddr2_cpu_ack;
     wire [15:0]           ddr2_cpu_rdata;
 
@@ -622,10 +730,20 @@ module panomac_g2_soc #(
     wire wcb_busy;
     wire snoop_inv_busy;
 
+    wire                  l1_walk_sel     = mmu_walk_req && !mmu_walk_berr;
+    wire                  l1_mux_valid    = l1_walk_sel ? 1'b1 : l1_valid;
+    wire                  l1_mux_write    = l1_walk_sel ? mmu_walk_we : l1_write;
+    wire [MEM_ADDR_W-1:2] l1_mux_addr     = l1_walk_sel ? mmu_walk_addr[MEM_ADDR_W-1:2] : l1_addr;
+    wire [3:0]            l1_mux_wstrb    = l1_walk_sel ? (mmu_walk_we ? 4'hF : 4'h0) : l1_wstrb;
+    wire [31:0]           l1_mux_wdata    = l1_walk_sel ? mmu_walk_wdata : l1_wdata;
+    wire                  l1_mux_is_wp    = l1_walk_sel ? 1'b0 : l1_is_wp;
+    wire                  l1_mux_cache_en = l1_walk_sel ? reg_cache_en : (ddr2_cacheable && !mmu_ci);
+    assign mmu_walk_ack = l1_walk_sel && l1_ack;
+
     m68k_bus16_to_32 #(
         .MEM_ADDR_W (MEM_ADDR_W)
     ) u_bus16_to_32 (
-        .cpu_valid (bus_active && sel_ddr2),
+        .cpu_valid (bus_active_phys && sel_ddr2 && !mmu_walk_req),
         .cpu_write (is_write),
         .cpu_addr  (ddr2_addr[MEM_ADDR_W-1:1]),
         .cpu_uds_n (cpu_nuds),
@@ -640,7 +758,7 @@ module panomac_g2_soc #(
         .l1_wstrb  (l1_wstrb),
         .l1_wdata  (l1_wdata),
         .l1_is_wp  (l1_is_wp),
-        .l1_ack    (l1_ack),
+        .l1_ack    (l1_ack && !l1_walk_sel),
         .l1_rdata  (l1_rdata)
     );
 
@@ -649,7 +767,7 @@ module panomac_g2_soc #(
     ) u_l1_cache (
         .clk             (clk_50),
         .rst_n           (rst_n),
-        .cache_en        (ddr2_cacheable),
+        .cache_en        (l1_mux_cache_en),
         .flush_req       (reg_flush_pulse || c040_cinva),
         .flushing        (cache_flushing),
         .wcb_drain_req   (c040_cpush || usb_wcb_drain_req || eth_wcb_drain_req || blt_wcb_drain_req),
@@ -657,12 +775,12 @@ module panomac_g2_soc #(
         .snoop_inv_valid (l1_snoop_inv_valid),
         .snoop_inv_index (l1_snoop_inv_index),
         .snoop_inv_busy  (snoop_inv_busy),
-        .req_valid       (l1_valid),
-        .req_write       (l1_write),
-        .req_addr        (l1_addr),
-        .req_wstrb       (l1_wstrb),
-        .req_wdata       (l1_wdata),
-        .req_is_wp       (l1_is_wp),
+        .req_valid       (l1_mux_valid),
+        .req_write       (l1_mux_write),
+        .req_addr        (l1_mux_addr),
+        .req_wstrb       (l1_mux_wstrb),
+        .req_wdata       (l1_mux_wdata),
+        .req_is_wp       (l1_mux_is_wp),
         .req_ack         (l1_ack),
         .req_rdata       (l1_rdata),
         .mem_req         (cpu_mem_req),
@@ -811,7 +929,7 @@ module panomac_g2_soc #(
     // -------------------------------------------------------------------------
     // System Control Registers ($F001_0000 & $50FF_0000 alias)
     // -------------------------------------------------------------------------
-    wire sel_sys_any = sel_sys_ctrl || (sel_board_ctrl && cpu_addr[14:6] == 9'd0);
+    wire sel_sys_any = sel_sys_ctrl || (sel_board_ctrl && phys_addr[14:6] == 9'd0);
 
     wire [31:0] sys_ctrl_word = {
         reg_pmmu_stub_en,
@@ -838,11 +956,12 @@ module panomac_g2_soc #(
 
     reg [31:0] sys_rd_word;
     always @(*) begin
-        case (cpu_addr[5:2])
+        case (phys_addr[5:2])
             4'd0:    sys_rd_word = sys_ctrl_word;
             4'd1:    sys_rd_word = 32'h504D_0205 |
                                    ((ETH_MODE  != 0) ? 32'h0100_0000 : 32'd0) |
-                                   ((DUAL_HEAD != 0) ? 32'h0200_0000 : 32'd0); // PanoMac G2 M5a ID
+                                   ((DUAL_HEAD != 0) ? 32'h0200_0000 : 32'd0) |
+                                   ((HW_MMU    != 0) ? 32'h0400_0000 : 32'd0); // PanoMac G2 M5b ID
             4'd3:    sys_rd_word = reg_sys_scratch;
             4'd4:    sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5:    sys_rd_word = {24'd0, pram_mmio_rdata};
@@ -896,18 +1015,18 @@ module panomac_g2_soc #(
             pram_mmio_we     <= 1'b0;
             pram_clear_dirty <= 1'b0;
             sys_ack          <= 1'b0;
-            if (!reg_boot_overlay && bus_active && sel_ddr2 && ddr2_cpu_ack && is_write &&
-                !cpu_nuds && cpu_nlds && (cpu_addr[23:1] == 23'h000659) &&
-                (!reg_mmu_32bit || (cpu_addr[31:24] == 8'h00))) begin
+            if (!reg_boot_overlay && bus_active_phys && sel_ddr2 && ddr2_cpu_ack && is_write &&
+                !cpu_nuds && (phys_addr[23:1] == 23'h000659) &&
+                (!reg_mmu_32bit || (phys_addr[31:24] == 8'h00))) begin
                 reg_mmu_32bit <= (cpu_wdata[15:8] != 8'h00);
             end
-            if (bus_active && sel_sys_any && !sys_ack) begin
+            if (bus_active_phys && sel_sys_any && !sys_ack) begin
                 sys_ack   <= 1'b1;
-                sys_rdata <= cpu_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
+                sys_rdata <= phys_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
                 if (is_write) begin
-                    case (cpu_addr[5:2])
+                    case (phys_addr[5:2])
                         4'd0: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_lo) begin
                                     reg_boot_overlay <= cpu_wdata[0];
                                     reg_rom_overlay  <= cpu_wdata[1];
@@ -924,7 +1043,7 @@ module panomac_g2_soc #(
                             end
                         end
                         4'd3: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_hi) reg_sys_scratch[15:8]  <= cpu_wdata[15:8];
                                 if (we_lo) reg_sys_scratch[7:0]   <= cpu_wdata[7:0];
                             end else begin
@@ -933,19 +1052,19 @@ module panomac_g2_soc #(
                             end
                         end
                         4'd4: begin
-                            if (cpu_addr[1] && we_lo)
+                            if (phys_addr[1] && we_lo)
                                 reg_pram_addr <= cpu_wdata[7:0];
-                            if (!cpu_addr[1] && we_lo && cpu_wdata[0])
+                            if (!phys_addr[1] && we_lo && cpu_wdata[0])
                                 pram_clear_dirty <= 1'b1;
                         end
                         4'd5: begin
-                            if (cpu_addr[1] && we_lo) begin
+                            if (phys_addr[1] && we_lo) begin
                                 pram_mmio_wdata <= cpu_wdata[7:0];
                                 pram_mmio_we    <= 1'b1;
                             end
                         end
                         4'd8: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_hi) reg_romdisk_blocks[15:8]  <= cpu_wdata[15:8];
                                 if (we_lo) reg_romdisk_blocks[7:0]   <= cpu_wdata[7:0];
                             end else begin
@@ -954,20 +1073,20 @@ module panomac_g2_soc #(
                             end
                         end
                         4'd9: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_hi) reg_rd_page[11:8] <= cpu_wdata[11:8];
                                 if (we_lo) reg_rd_page[7:0]  <= cpu_wdata[7:0];
                             end
                         end
                         4'd10: begin
-                            if (cpu_addr[1] && we_lo) begin
+                            if (phys_addr[1] && we_lo) begin
                                 reg_cold_on_reset <= cpu_wdata[1];
                                 if (cpu_wdata[2])
                                     reg_adb_pwr_trig <= 1'b1;
                             end
                         end
                         4'd11: begin
-                            if (cpu_addr[1] && we_lo) begin
+                            if (phys_addr[1] && we_lo) begin
                                 vga_scl_oe_n <= cpu_wdata[0];
                                 vga_sda_oe_n <= cpu_wdata[1];
                                 enc_scl_oe_n <= cpu_wdata[2];
@@ -975,14 +1094,14 @@ module panomac_g2_soc #(
                             end
                         end
                         4'd12: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_hi) reg_mac_addr[47:40] <= cpu_wdata[15:8];
                                 if (we_lo) reg_mac_addr[39:32] <= cpu_wdata[7:0];
                                 reg_mac_set <= 1'b1;
                             end
                         end
                         4'd13: begin
-                            if (cpu_addr[1]) begin
+                            if (phys_addr[1]) begin
                                 if (we_hi) reg_mac_addr[15:8]  <= cpu_wdata[15:8];
                                 if (we_lo) reg_mac_addr[7:0]   <= cpu_wdata[7:0];
                             end else begin
@@ -1022,7 +1141,7 @@ module panomac_g2_soc #(
     wire        dafb_sc_hreadyout, vid1_hreadyout;
     wire        dafb_sc_hresp, vid1_hresp;
 
-    wire        ahb_mode_32   = reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15];
+    wire        ahb_mode_32   = (HW_MMU != 0) ? 1'b1 : (reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15]);
     wire        ahb_is_slotB  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFB) : (ahb_haddr[23:20] == 4'hB);
     wire        ahb_is_slotC  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFC) : (ahb_haddr[23:20] == 4'hC);
     wire        ahb_is_slotD  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFD) : (ahb_haddr[23:20] == 4'hD);
@@ -1079,9 +1198,9 @@ module panomac_g2_soc #(
     m68k_ahb_bridge u_ahb_bridge (
         .clk       (clk_50),
         .rst_n     (rst_n),
-        .req_valid (bus_active && sel_ahb),
+        .req_valid (bus_active_phys && sel_ahb),
         .req_write (is_write),
-        .req_addr  (cpu_addr),
+        .req_addr  (phys_addr),
         .req_wdata (cpu_wdata),
         .req_ack   (ahb_ack),
         .req_rdata (ahb_rdata),
@@ -1376,9 +1495,9 @@ module panomac_g2_soc #(
             ) u_sonic (
                 .clk           (clk_50),
                 .rst_n         (rst_n),
-                .req_valid     (bus_active && sel_sonic),
+                .req_valid     (bus_active_phys && sel_sonic),
                 .req_write     (is_write),
-                .addr          (cpu_addr[7:0]),
+                .addr          (phys_addr[7:0]),
                 .cpu_longword  (cpu_longword),
                 .we_hi         (we_hi),
                 .we_lo         (we_lo),
@@ -1483,9 +1602,9 @@ module panomac_g2_soc #(
         .clk_50         (clk_50),
         .rst_n          (rst_n),
         .pix_clk        (pix_clk),
-        .req_valid      (bus_active && sel_dafb),
+        .req_valid      (bus_active_phys && sel_dafb),
         .req_write      (is_write),
-        .addr           (cpu_addr[11:0]),
+        .addr           (phys_addr[11:0]),
         .we_hi          (we_hi),
         .we_lo          (we_lo),
         .wdata          (cpu_wdata),
@@ -1627,9 +1746,9 @@ module panomac_g2_soc #(
     ) u_via1 (
         .clk          (clk_50),
         .rst_n        (rst_n),
-        .req_valid    (bus_active && sel_via1),
+        .req_valid    (bus_active_phys && sel_via1),
         .req_write    (is_write),
-        .addr         (cpu_addr[12:0]),
+        .addr         (phys_addr[12:0]),
         .we_hi        (we_hi),
         .we_lo        (we_lo),
         .wdata        (cpu_wdata),
@@ -1666,9 +1785,9 @@ module panomac_g2_soc #(
     ) u_via2 (
         .clk        (clk_50),
         .rst_n      (rst_n),
-        .req_valid  (bus_active && sel_via2),
+        .req_valid  (bus_active_phys && sel_via2),
         .req_write  (is_write),
-        .addr       (cpu_addr[12:0]),
+        .addr       (phys_addr[12:0]),
         .we_hi      (we_hi),
         .we_lo      (we_lo),
         .wdata      (cpu_wdata),
@@ -1691,9 +1810,9 @@ module panomac_g2_soc #(
         .rst_n_25        (rst_n),
         .clk_24          (clk_24),
         .rst_n_24        (rst_n_24),
-        .req_valid       (bus_active && sel_asc),
+        .req_valid       (bus_active_phys && sel_asc),
         .req_write       (is_write),
-        .addr            (cpu_addr[11:0]),
+        .addr            (phys_addr[11:0]),
         .we_hi           (we_hi),
         .we_lo           (we_lo),
         .wdata           (cpu_wdata),
@@ -1719,7 +1838,7 @@ module panomac_g2_soc #(
     ) u_io_stubs (
         .clk          (clk_50),
         .rst_n        (rst_n),
-        .req_valid    (bus_active && sel_any_stub),
+        .req_valid    (bus_active_phys && sel_any_stub),
         .req_write    (is_write),
         .sel_djmemc   (sel_djmemc),
         .sel_iosb     (sel_iosb),
@@ -1728,7 +1847,7 @@ module panomac_g2_soc #(
         .sel_scc      (sel_scc),
         .sel_esp      (sel_esp),
         .sel_swim2    (sel_swim2),
-        .addr         (cpu_addr[23:0]),
+        .addr         (phys_addr[23:0]),
         .we_hi        (we_hi),
         .we_lo        (we_lo),
         .wdata        (cpu_wdata),
@@ -1740,8 +1859,8 @@ module panomac_g2_soc #(
     // -------------------------------------------------------------------------
     // Misc / Machine ID ($5FFF_FFFC = 0xA55A_2BAD) / Openbus / BERR Ack
     // -------------------------------------------------------------------------
-    wire sel_misc  = (sel_board_ctrl && cpu_addr[14:6] != 9'd0) || sel_mach_id || sel_openbus;
-    wire sel_fault = sel_berr || ((ETH_MODE == 0) && sel_slotB_enet);
+    wire sel_misc  = (sel_board_ctrl && phys_addr[14:6] != 9'd0) || sel_mach_id || sel_openbus;
+    wire sel_fault = sel_berr || ((ETH_MODE == 0) && sel_slotB_enet) || mmu_fault;
 
     reg        misc_ack   = 1'b0;
     reg [15:0] misc_rdata = 16'd0;
@@ -1755,21 +1874,23 @@ module panomac_g2_soc #(
         end else begin
             misc_ack <= 1'b0;
             berr_ack <= 1'b0;
-            if (bus_active && sel_misc && !misc_ack) begin
+            if (bus_active_phys && sel_misc && !misc_ack) begin
                 misc_ack <= 1'b1;
                 if (sel_mach_id)
-                    misc_rdata <= cpu_addr[1] ? 16'h2BAD : 16'hA55A;
+                    misc_rdata <= phys_addr[1] ? 16'h2BAD : 16'hA55A;
                 else
                     misc_rdata <= 16'h0000;
             end
-            if (bus_active && sel_fault && !berr_ack) begin
+            if (bus_active && mmu_ready && sel_fault && !berr_ack) begin
                 berr_ack <= 1'b1;
             end
         end
     end
 
-    assign cpu_berr   = bus_active && sel_fault;
-    assign cpu_clkena = bus_idle ? 1'b1 :
+    assign cpu_berr   = bus_active && mmu_ready && sel_fault;
+    assign cpu_clkena = mmu_busy ? 1'b0 :
+                        bus_idle ? 1'b1 :
+                        mmu_fault ? berr_ack :
                         sel_boot_rom  ? boot_rom_ack  :
                         sel_boot_sram ? boot_sram_ack :
                         sel_sys_any   ? sys_ack       :

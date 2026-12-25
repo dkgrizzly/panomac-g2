@@ -8,7 +8,8 @@ module panomac_g2_sim_top #(
     parameter integer SIM_FAST_TICK = 1,
     parameter integer MEM_ADDR_W    = 27,
     parameter integer DUAL_HEAD     = 0,
-    parameter integer ETH_MODE      = 0
+    parameter integer ETH_MODE      = 0,
+    parameter integer HW_MMU        = 1
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -158,7 +159,18 @@ module panomac_g2_sim_top #(
     output wire                  dbg_usb_dma_busy,
     output wire                  dbg_sonic_irq,
     output wire                  dbg_eth_irq,
-    output wire                  dbg_fpu_busy
+    output wire                  dbg_fpu_busy,
+    output wire [31:0]           dbg_urp_040,
+    output wire [31:0]           dbg_srp_040,
+    output wire [31:0]           dbg_itt0_040,
+    output wire [31:0]           dbg_itt1_040,
+    output wire [31:0]           dbg_dtt0_040,
+    output wire [31:0]           dbg_dtt1_040,
+    output wire [31:0]           dbg_mmu_walks,
+    output wire [31:0]           dbg_mmu_atc_hits,
+    output wire [31:0]           dbg_mmu_faults,
+    output wire [31:0]           dbg_mmu_pflush,
+    output wire [31:0]           dbg_mmu_ptest
 );
 
     panomac_g2_soc #(
@@ -167,7 +179,8 @@ module panomac_g2_sim_top #(
         .CPU_CLK_MHZ   (50),
         .MEM_ADDR_W    (MEM_ADDR_W),
         .DUAL_HEAD     (DUAL_HEAD),
-        .ETH_MODE      (ETH_MODE)
+        .ETH_MODE      (ETH_MODE),
+        .HW_MMU        (HW_MMU)
     ) u_soc (
         .clk_50            (clk_50),
         .rst_n             (rst_n),
@@ -309,7 +322,18 @@ module panomac_g2_sim_top #(
         .dbg_usb_dma_busy  (dbg_usb_dma_busy),
         .dbg_sonic_irq     (dbg_sonic_irq),
         .dbg_eth_irq       (dbg_eth_irq),
-        .dbg_fpu_busy      (dbg_fpu_busy)
+        .dbg_fpu_busy      (dbg_fpu_busy),
+        .dbg_urp_040       (dbg_urp_040),
+        .dbg_srp_040       (dbg_srp_040),
+        .dbg_itt0_040      (dbg_itt0_040),
+        .dbg_itt1_040      (dbg_itt1_040),
+        .dbg_dtt0_040      (dbg_dtt0_040),
+        .dbg_dtt1_040      (dbg_dtt1_040),
+        .dbg_mmu_walks     (dbg_mmu_walks),
+        .dbg_mmu_atc_hits  (dbg_mmu_atc_hits),
+        .dbg_mmu_faults    (dbg_mmu_faults),
+        .dbg_mmu_pflush    (dbg_mmu_pflush),
+        .dbg_mmu_ptest     (dbg_mmu_ptest)
     );
 
 endmodule

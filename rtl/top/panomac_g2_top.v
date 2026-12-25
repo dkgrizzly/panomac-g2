@@ -9,7 +9,8 @@ module panomac_g2_top #(
     parameter BOOT_INIT_HEX         = "build/boot_g2.hex",
     parameter integer ETH_MODE      = 0,   // 0=DP83932 SONIC, 1=NuBus Slot $B .ENET
     parameter integer DUAL_HEAD     = 0,
-    parameter integer DDR2_CLK_MHZ  = 100  // 100 or 50
+    parameter integer DDR2_CLK_MHZ  = 100, // 100 or 50
+    parameter integer HW_MMU        = 1    // 1=Hardware MC68040 table-walking MMU
 ) (
     input  wire        osc_clk,     // 125 MHz from Marvell 88E1119R CLK125 (Y13)
     input  wire        button,      // Active-low Pano button
@@ -286,6 +287,8 @@ module panomac_g2_top #(
 
     // Unused debug outputs
     wire [31:0] dbg_pc_u, dbg_addr_u, dbg_sc_u;
+    wire [31:0] dbg_urp_u, dbg_srp_u, dbg_itt0_u, dbg_itt1_u, dbg_dtt0_u, dbg_dtt1_u;
+    wire [31:0] dbg_mw_u, dbg_mh_u, dbg_mf_u, dbg_mpf_u, dbg_mpt_u;
     wire [15:0] dbg_tc_u, dbg_wd_u;
     wire [7:0]  dbg_vr_u, dbg_vg_u, dbg_vb_u, dbg_v1r_u, dbg_v1g_u, dbg_v1b_u;
     wire [2:0]  dbg_ipl_u, dbg_cop_u, dbg_dd_u, dbg_sd_u;
@@ -301,7 +304,8 @@ module panomac_g2_top #(
         .CPU_CLK_MHZ   (SOC_CPU_MHZ),
         .MEM_ADDR_W    (27),
         .DUAL_HEAD     (DUAL_HEAD),
-        .ETH_MODE      (ETH_MODE)
+        .ETH_MODE      (ETH_MODE),
+        .HW_MMU        (HW_MMU)
     ) u_soc (
         .clk_50              (clk_soc),
         .rst_n               (rst_n),
@@ -423,7 +427,18 @@ module panomac_g2_top #(
         .dbg_usb_dma_busy    (dbg_ud_u),
         .dbg_sonic_irq       (dbg_si_u),
         .dbg_eth_irq         (dbg_ei_u),
-        .dbg_fpu_busy        (dbg_fb_u)
+        .dbg_fpu_busy        (dbg_fb_u),
+        .dbg_urp_040         (dbg_urp_u),
+        .dbg_srp_040         (dbg_srp_u),
+        .dbg_itt0_040        (dbg_itt0_u),
+        .dbg_itt1_040        (dbg_itt1_u),
+        .dbg_dtt0_040        (dbg_dtt0_u),
+        .dbg_dtt1_040        (dbg_dtt1_u),
+        .dbg_mmu_walks       (dbg_mw_u),
+        .dbg_mmu_atc_hits    (dbg_mh_u),
+        .dbg_mmu_faults      (dbg_mf_u),
+        .dbg_mmu_pflush      (dbg_mpf_u),
+        .dbg_mmu_ptest       (dbg_mpt_u)
     );
 
 endmodule

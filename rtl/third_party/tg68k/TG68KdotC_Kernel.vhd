@@ -145,7 +145,18 @@ entity TG68KdotC_Kernel is
 		c040_cache_op			: out std_logic_vector(2 downto 0);
 		c040_cache_scope		: out std_logic_vector(1 downto 0);
 		c040_cache_addr			: out std_logic_vector(31 downto 0);
-		tc_040_out				: out std_logic_vector(15 downto 0)
+		tc_040_out				: out std_logic_vector(15 downto 0);
+		urp_040_out				: out std_logic_vector(31 downto 0);
+		srp_040_out				: out std_logic_vector(31 downto 0);
+		itt0_040_out			: out std_logic_vector(31 downto 0);
+		itt1_040_out			: out std_logic_vector(31 downto 0);
+		dtt0_040_out			: out std_logic_vector(31 downto 0);
+		dtt1_040_out			: out std_logic_vector(31 downto 0);
+		dfc_out					: out std_logic_vector(2 downto 0);
+		c040_mmu_op				: out std_logic_vector(2 downto 0);
+		hw_mmu_en				: in std_logic:='0';
+		mmusr_040_we			: in std_logic:='0';
+		mmusr_040_in			: in std_logic_vector(31 downto 0):=(others => '0')
 		);
 end TG68KdotC_Kernel;
 
@@ -390,6 +401,8 @@ architecture logic of TG68KdotC_Kernel is
 	signal c040_ptest_addr		: std_logic_vector(31 downto 0) := (others => '0');
 	signal c040_cache_op_r		: std_logic_vector(2 downto 0) := "000";
 	signal c040_cache_scope_r	: std_logic_vector(1 downto 0) := "00";
+	signal c040_mmu_op_lat		: std_logic_vector(2 downto 0) := "000";
+	signal c040_mmu_op_r		: std_logic_vector(2 downto 0) := "000";
 	-- MOVE16 state
 	signal m16_src				: std_logic_vector(31 downto 0) := (others => '0');
 	signal m16_dst				: std_logic_vector(31 downto 0) := (others => '0');
@@ -495,6 +508,14 @@ ALU: TG68K_ALU
 	c040_cache_scope <= c040_cache_scope_r;
 	c040_cache_addr <= c040_op_addr_r;
 	tc_040_out <= TC_040;
+	urp_040_out <= URP_040;
+	srp_040_out <= SRP_040;
+	itt0_040_out <= ITT0_040;
+	itt1_040_out <= ITT1_040;
+	dtt0_040_out <= DTT0_040;
+	dtt1_040_out <= DTT1_040;
+	dfc_out <= DFC;
+	c040_mmu_op <= c040_mmu_op_r;
 	m16_bus_en <= '1' WHEN (micro_state = m16_rd OR micro_state = m16_wr) ELSE '0';
 	m16_bus_wr <= '1' WHEN (micro_state = m16_wr) ELSE '0';
 	m16_bus_addr <= (m16_dst(31 downto 4) & m16_idx & '0') WHEN (micro_state = m16_wr)
@@ -4250,6 +4271,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
   begin
 	if rising_edge(clk) then
 	  c040_cache_op_r <= "000";
+	  c040_mmu_op_r   <= "000";
 	  c040_ptest_wr   <= '0';
 	  if Reset = '1' then
 		c040_op_is_cache <= '0';
@@ -4260,6 +4282,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		c040_op_reg      <= "000";
 		c040_op_addr_r   <= (others => '0');
 		c040_cache_scope_r <= "00";
+		c040_mmu_op_lat  <= "000";
 		c040_ptest_addr  <= (others => '0');
 		m16_src          <= (others => '0');
 		m16_dst          <= (others => '0');
@@ -4284,6 +4307,15 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 			c040_op_reg   <= opcode(2 downto 0);
 		  elsif opcode(11 downto 8) = "0101" then
 			c040_op_is_cache <= '0';
+			case opcode(7 downto 3) is
+			  when "00000" => c040_mmu_op_lat <= "001"; -- PFLUSHN (An)
+			  when "00001" => c040_mmu_op_lat <= "010"; -- PFLUSH (An)
+			  when "00010" => c040_mmu_op_lat <= "011"; -- PFLUSHAN
+			  when "00011" => c040_mmu_op_lat <= "100"; -- PFLUSHA
+			  when "01001" => c040_mmu_op_lat <= "101"; -- PTESTW (An)
+			  when "01101" => c040_mmu_op_lat <= "110"; -- PTESTR (An)
+			  when others  => c040_mmu_op_lat <= "000";
+			end case;
 			if opcode(7 downto 3) = "01001" or opcode(7 downto 3) = "01101" then
 			  c040_op_is_ptest <= '1';
 			else
@@ -4311,12 +4343,16 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 			c040_cache_op_r    <= '1' & c040_op_push & c040_op_inv;
 			c040_cache_scope_r <= c040_op_scope;
 		  end if;
+		  if c040_mmu_op_lat /= "000" then
+			c040_mmu_op_r <= c040_mmu_op_lat;
+		  end if;
 		  if c040_op_is_ptest = '1' then
 			c040_ptest_wr   <= '1';
 			c040_ptest_addr <= regfile(8 + conv_integer(c040_op_reg));
 		  end if;
 		  c040_op_is_cache <= '0';
 		  c040_op_is_ptest <= '0';
+		  c040_mmu_op_lat  <= "000";
 		end if;
 
 		if micro_state = m16_ext1 then
@@ -4367,7 +4403,9 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		URP_040 <= (others => '0');
 		SRP_040 <= (others => '0');
 	  else
-		if c040_ptest_wr = '1' then
+		if mmusr_040_we = '1' then
+		  MMUSR_040 <= mmusr_040_in;
+		elsif hw_mmu_en = '0' and c040_ptest_wr = '1' then
 		  MMUSR_040 <= c040_ptest_addr(31 downto 12) & X"001";
 		end if;
 		if clkena_lw = '1' and exec(movec_wr) = '1' then

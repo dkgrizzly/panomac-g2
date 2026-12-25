@@ -1,68 +1,34 @@
-# PanoMac
+# PanoMac G2
 
-**PanoMac** turns a **Panologic G1** zero client (`XC3S1600E-5FGG320C`, upgraded with a `4 MB` SPI flash) into a **Macintosh IIci**. It runs Motorola **68020** software on the `TG68K.C` CPU core with an unpatched Macintosh IIci ROM (`368CADFE`).
+**PanoMac G2** turns a **Pano Logic G2 Rev B** (`XC6SLX150-2FGG484`, `16 MB` SPI flash) or **G2 Rev C** (`XC6SLX100-3FGG484`, `8 MB` SPI flash) zero client into a **68040 Macintosh Quadra 800** (`128 MB` DDR2). It runs unpatched Quadra 800 ROM (`F1ACAD13`) software in **Verilator** first and builds Spartan-6 bitstreams compatible with `pano_ldr` MultiBoot.
 
-## What Works
+> **Status:** Active early bring-up (M0 complete). Live G2C hardware is not available and G2B hardware is offline, so all milestones are verified rigorously in Verilator + Icarus Verilog and Xilinx ISE 14.7 Spartan-6 builds before on-hardware testing.
 
-- **CPU and Memory:** `TG68K.C` 68020 core (`16.67 MHz`) with a `32 KB` 2-way L1 cache (2-cycle hits), `16 B` write-combining buffer (`BL=4` LPDDR burst writes), `68030` PMMU instruction stub, `68882` F-Line FPU emulator in `.PanoUSB9`, and `24-bit` (`8 MB`) / `32-bit` (`24 MB`) addressing.
-- **Macintosh IIci ROM and Operating Systems:** Boots an unpatched user-supplied `512 KB` Macintosh IIci ROM (`368CADFE`), Macintosh **System 6**, and Macintosh **System 7**.
-- **Video and 2D QuickDraw Acceleration:** Native RBV Slot `$0` video (`640x480` and `512x384` doubled to `1024x768`, `1-bit` to `8-bit` color and grayscale), NuBus Slot `$C` video (`.Display_Video_Pano`, `640x480` at `60 Hz` and `800x600` at `60 Hz`, `1-bit` to `16-bit` RGB555 with a `16x16` hardware cursor overlay), and the Slot `$C` hardware 2D QuickDraw blitter (`OP_FILL`, `OP_BLIT`, `OP_EXPAND`, cached `OP_SCALE`, `16-bit` `addPin`/`subPin`/`blend`, and BT.601 YUV-to-RGB conversion) with the `.PanoQD` driver and Control Panel toggles.
-- **Sound:** Apple Sound Chip (`ASC`) stereo FIFO and 4-voice wavetable audio through the `WM8750BL` I2S codec.
-- **USB Keyboard and Mouse:** NuBus Slot `$9` `ISP1760` host driver (`.PanoUSB9`) supports USB hubs, USB keyboards, USB mice, composite HID devices, and Logitech Unifying receivers.
-- **USB Drives and 4 MB RAM/ROM Disk:** Supports USB flash drives (`_SCSIDispatch`, multi-partition Apple Partition Map support, DDM driver detection, and Blue read / Red write activity LEDs), USB floppy drives (read, write, format, `2 MB` read-ahead/write-back cache, and boot auto-mount), and an up to `4 MB` warm-persistent LPDDR RAM disk loaded on demand from SPI flash when you hold `'R'` at startup or press `'R'` at the `"Press R for ROM Disk"` prompt (with progress bar).
-- **Ethernet and AppleTalk:** NuBus Slot `$A` `KSZ8721BL` `10/100` MII controller (`8 RX / 1 TX` BRAM slots, hardware big-endian mode, DDP checksum check, and LPDDR burst DMA) and interrupt-driven `.ENET` driver (`EGetInfo`, `EWrite`, `ERead`, protocol handlers, multicast filters, and EtherTalk / AFP networking).
-- **Power, Reset, Extensions, and Settings:** Supports Restart (keeping RAM disk contents), Shut Down low-power standby (VGA DPMS Off, clock gating, and LPDDR reset), front button control (wake, short-press Shut Down, `4-10 s` hard reset, `>=10 s` forced power-off), automatic persistent `256 B` PRAM in SPI flash, compile-time and PRAM-gated UART debug controls, the `PanoRAM` system extension, and both the Classic Mac OS `PanoMac` Control Panel and standalone `PanoMac App` for video mode, QuickDraw acceleration, hardware cursor, UART debug, and RAM disk control.
+## Target Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hardware design and [docs/MILESTONES.md](docs/MILESTONES.md) for full roadmap status.
+- **CPU & Cache:** Phase 1 extends `TG68K.C` with **68040 ISA** instructions (`MOVEC`, `CINV*`/`CPUSH*`, `MOVE16`, `PFLUSH*`/`PTEST`, 68040 exception frames), backed by a **64 KB 2-way L1 cache** (`36 × RAMB16`, native 32-bit CPU bus behind a thin `16->32` adapter for `TG68K.C`), a 32-bit identity/transparent-translation 68040 MMU stub, and Slot `$D` `.PanoFPU` / `PanoMath` upgraded for 68040 Line-F frames. Stretch goals replace `TG68K.C` with a clean-room pipelined 68040 core, full table-walking MMU, and hardware FPU.
+- **128 MB Dual-Bank Lockstep DDR2 (`MEM_ADDR_W = 27`):** `2 × MT47H32M16NF-25E` (`64 MB` RAM, `1 MB` ROM, `1 MB` Decl ROMs, `8 MB` USB/ENET buffers, `8 MB` framebuffer VRAM, `46 MB` RAMDisk), supporting `DDR2_CLK_MHZ = 100` (`ODDR2`/`IDDR2`, `800 MB/s` peak, default) and `DDR2_CLK_MHZ = 50` (proven `panobsd` fallback).
+- **Quadra 800 I/O & Video:** Full `VIA1` + `VIA2` (replacing RBV), **DAFB** (`$F900_0000` / `$F980_0000`) driving dual `CH7301C` transmitters (`DVI0` + mirror-only `DVI1` when `DUAL_HEAD=0`; independent Slot `$C` video when `DUAL_HEAD=1`), Slot `$C` `.PanoQD` 2D blitter, `EASC`/`ASC` audio to `WM8750`, AppleTalk-safe `SCC`, stubbed `ESP` SCSI and `SWIM2`, and DDC2 debug UART + KVM (`AA21`/`AB19`).
+- **USB & Ethernet:** Slot `$E` `.PanoUSB` driving G2's clean-room USB 2.0 `USB3300` ULPI + `USB2514` hub core with DDR2 DMA; build-time `ETH_MODE=SONIC|NUBUS` selecting onboard Quadra 800 `DP83932` SONIC (`$50F0_A000`) or NuBus Slot `$B` `.ENET` over Marvell `88E1119R` (`100/1000` Mbps GMII/MII auto-negotiation, factory MAC read from SPI flash, holding `eth_rst_n` `R11` continuously HIGH).
 
-## Quick Start
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MILESTONES.md](docs/MILESTONES.md) for the memory map, build flags, and milestone roadmap.
 
-### Required Software
+## Build Options
 
-Install these tools on your build host:
+| Flag | Values | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `BOARD` | `g2b`, `g2c` | `g2b` | `XC6SLX150-2FGG484` (`16 MB` flash) vs `XC6SLX100-3FGG484` (`8 MB` flash) |
+| `ETH_MODE` | `SONIC`, `NUBUS` | `SONIC` | Onboard Quadra 800 `SONIC` (`$50F0_A000`) vs Slot `$B` `.ENET` (stubs `SONIC`) |
+| `DUAL_HEAD` | `0`, `1` | `0` | `0` = `DVI1` mirrors DAFB; `1` = independent Slot `$C` video on `DVI1` |
+| `DDR2_CLK_MHZ` | `100`, `50` | `100` | `100 MHz` `ODDR2`/`IDDR2` PHY vs `50 MHz` `panobsd` fallback PHY |
 
-- **Xilinx ISE 14.7** (must include `xst`, `ngdbuild`, `map`, `par`, `trce`, and `bitgen`, sourced from `/opt/Xilinx/14.7/ISE_DS/settings64.sh`)
-- **68k Cross-Compiler:** `gcc-m68k-linux-gnu` and `binutils-m68k-linux-gnu` (`m68k-linux-gnu-gcc`, `m68k-linux-gnu-as`, `m68k-linux-gnu-objcopy`)
-- **Build Utilities:** GNU `make` and `python3`
-- **FPGA Programmer:** `openFPGALoader`
+## Quick Checks (M0)
 
-### Required Hardware and ROM
-
-- A **Panologic G1** zero client upgraded to a `4 MB` SPI flash, with a JTAG programmer such as DirtyJTAG connected.
-- A user-supplied `512 KB` Macintosh IIci ROM image saved at `build/mac_iici.rom` (expected Apple checksum `0x368CADFE` / CRC32 `0x46ADBF74`; never committed to git).
-
-### Build Instructions
-
-1. Copy your Macintosh IIci ROM to `build/mac_iici.rom`.
-2. *(Optional)* Copy a bootable HFS disk image to `build/macrd6.dsk` (for System 6) or `build/macrd7.dsk` (for System 7); `build/macrd.dsk` is also supported.
-3. Run the build targets:
+Place your `1 MB` Quadra 800 ROM at `build/quadra800.rom` (expected Apple checksum `0xF1ACAD13`, CRC32 `0x4E70E3C0`), then run:
 
 ```sh
-make panomac-g1-bit slot9-decl slotA-decl slotC-decl panomac-g1-images spi-over-jtag-g1-bit panomac-cdev
+make test-m0-unit
 ```
-
-This creates:
-
-- `build/panomac_g1_base.bin` (base flash image without ROM disk)
-- `build/panomac_g1_macrd6.bin` / `build/panomac_g1_macrd7.bin` / `build/panomac_g1_macrd.bin` (flash images with ROM disk, if `.dsk` files exist)
-- `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash bridge bitstream)
-- `build/mactools/` (`PanoMac.cdev.bin`, `PanoMacApp.bin`, `PanoRAM.bin`, `PanoMac.cdev.hqx`, `PanoMacApp.hqx`, `PanoRAM.hqx`) and `build/panomac_tools.dsk` (`1.44 MB` floppy image with the `PanoMac` Control Panel, standalone `PanoMac App`, and `PanoRAM` extension)
-
-### Flash Instructions
-
-1. Flash the image to the Panologic G1 SPI flash (use `build/panomac_g1_base.bin`, `build/panomac_g1_macrd6.bin`, `build/panomac_g1_macrd7.bin`, or `build/panomac_g1_macrd.bin`):
-
-```sh
-openFPGALoader -c dirtyJtag -B build/spi_over_jtag_g1.bit -f --verify build/panomac_g1_base.bin
-```
-
-2. Reset the Panologic G1 to start from SPI flash:
-
-```sh
-openFPGALoader -c dirtyJtag -r
-```
-
-3. *(Optional)* Copy `PanoMac`, `PanoMac App`, or `PanoRAM` from `build/panomac_tools.dsk` (or unpack the `.bin` or `.hqx` files in `build/mactools/`) onto Mac OS to switch between `640x480` (RBV or Slot `$C`), `512x384`, and `800x600` (Slot `$C`) video modes, toggle QuickDraw acceleration and hardware cursor, and manage the `4 MB` RAM disk.
 
 ## License
 

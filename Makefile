@@ -52,6 +52,7 @@ PANOMAC_M1_VERILOG := \
 	rtl/net/eth_mac.v
 
 .PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
+        test-ddr2-unit test-l1-cache-unit test-m0-unit \
         tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl \
         test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
@@ -874,6 +875,30 @@ test-romdisk-verilator: boot-rom $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/mac_ii
 		sim/verilator/panomac_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_M1_VERILOG) \
 		sim/verilator/tb_panomac_romdisk.cpp
 	$(BUILD_DIR)/obj_romdisk/Vpanomac_sim_top $(BUILD_DIR)/mac_iici_flash_romdisk.bin
+
+QUADRA_ROM := $(BUILD_DIR)/quadra800.rom
+
+test-ddr2-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -Ptb_ddr2_ctrl.DDR2_CLK_MHZ=50 -Ptb_ddr2_ctrl.RD_TAP_VAL=4 -Ptb_ddr2_ctrl.RD_DELAY_NS=4.5 \
+		-o $(BUILD_DIR)/tb_ddr2_50.vvp \
+		rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v sim/models/ddr2_model.v sim/tb/tb_ddr2_ctrl.v
+	$(VVP) $(BUILD_DIR)/tb_ddr2_50.vvp
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -Ptb_ddr2_ctrl.DDR2_CLK_MHZ=100 -Ptb_ddr2_ctrl.RD_TAP_VAL=5 -Ptb_ddr2_ctrl.RD_DELAY_NS=4.5 \
+		-o $(BUILD_DIR)/tb_ddr2_100_45.vvp \
+		rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v sim/models/ddr2_model.v sim/tb/tb_ddr2_ctrl.v
+	$(VVP) $(BUILD_DIR)/tb_ddr2_100_45.vvp
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -Ptb_ddr2_ctrl.DDR2_CLK_MHZ=100 -Ptb_ddr2_ctrl.RD_TAP_VAL=1 -Ptb_ddr2_ctrl.RD_DELAY_NS=2.0 \
+		-o $(BUILD_DIR)/tb_ddr2_100_20.vvp \
+		rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v sim/models/ddr2_model.v sim/tb/tb_ddr2_ctrl.v
+	$(VVP) $(BUILD_DIR)/tb_ddr2_100_20.vvp
+
+test-l1-cache-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_l1_cache.vvp \
+		rtl/mac/mac_l1_cache.v rtl/mac/m68k_bus16_to_32.v sim/tb/tb_mac_l1_cache.v
+	$(VVP) $(BUILD_DIR)/tb_mac_l1_cache.vvp
+
+test-m0-unit: test-ddr2-unit test-l1-cache-unit check-licenses check-privacy
+	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

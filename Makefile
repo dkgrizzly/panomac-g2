@@ -988,6 +988,7 @@ PANOMAC_G2_M1_VERILOG := \
 	rtl/mac/mac_rtc_pram.v \
 	rtl/mac/mac_q800_io_stubs.v \
 	rtl/video/mac_dafb_video.v \
+	rtl/video/mac_slotc_video.v \
 	rtl/video/dvi_ch7301_tx.v \
 	rtl/video/mac_blitter.v \
 	rtl/audio/mac_asc.v \
@@ -1148,6 +1149,26 @@ test-m4-g2-verilator-nubus: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl 
 
 test-m4-g2: test-sonic-unit test-fpu-unit test-panomath-unit test-panomath-m68k test-fpu-math test-m4-g2-verilator-sonic test-m4-g2-verilator-nubus
 
+test-slotc-vid-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_slotc_video.vvp \
+		rtl/video/mac_slotc_video.v rtl/video/dvi_ch7301_tx.v sim/tb/tb_mac_slotc_video.v
+	$(VVP) $(BUILD_DIR)/tb_mac_slotc_video.vvp
+
+test-m5a-g2-verilator: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m4.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/ulpi_usb_model.h sim/verilator/tb_panomac_g2_m5a.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m5a
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		-GETH_MODE=0 -GDUAL_HEAD=1 \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m5a \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m5a.cpp
+	$(BUILD_DIR)/obj_g2_m5a/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m5a_head0_dvi0.ppm $(BUILD_DIR)/m5a_head1_dvi1.ppm
+
+test-m5a-g2: test-slotc-vid-unit test-m5a-g2-verilator
+
 BOARD        ?= g2b
 ETH_MODE     ?= SONIC
 DUAL_HEAD    ?= 0
@@ -1165,7 +1186,7 @@ else
   G2_ETH_PARAM := 0
 endif
 
-G2_BUILD_TAG := $(BOARD)_$(ETH_MODE)_d$(DDR2_CLK_MHZ)
+G2_BUILD_TAG := $(BOARD)_$(ETH_MODE)$(if $(filter 1,$(DUAL_HEAD)),_dh1,)_d$(DDR2_CLK_MHZ)
 
 G2_SYNTH_VERILOG := \
 	rtl/top/g2_clock_reset.v \

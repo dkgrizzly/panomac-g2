@@ -331,14 +331,22 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
         }
         if ((log_addr >> 24) == (0xF0u | (uint32_t)slot)) {
             uint32_t lo24 = log_addr & 0x00FFFFFFu;
-            if (lo24 >= 0x00400000u && (lo24 + span_bytes) <= 0x00800000u) {
-                *phys_out = 0x04E00000u + (lo24 - 0x00400000u); /* Slot $C 4 MB VRAM */
+            if (lo24 >= 0x00008000u && (lo24 + span_bytes) <= 0x00408000u) {
+                *phys_out = 0x04E00000u + (lo24 - 0x00008000u); /* Slot $C 4 MB VRAM */
                 return 1;
             }
             return 0;
         }
         if ((log_addr >> 24) >= 0xF9u && (log_addr >> 24) <= 0xFEu)
             return 0;
+        if (!mmu_32bit && (a >> 20) == 0x00Cu) {
+            uint32_t lo20 = a & 0x000FFFFFu;
+            if (lo20 >= 0x00008000u && (lo20 + span_bytes) <= 0x000F0000u) {
+                *phys_out = 0x04E00000u + (lo20 - 0x00008000u); /* 24-bit Slot $C VRAM */
+                return 1;
+            }
+            return 0;
+        }
         if (!mmu_32bit && (a >> 20) == 0x009u) {
             uint32_t lo20 = a & 0x000FFFFFu;
             if ((lo20 + span_bytes) <= 0x00100000u) {

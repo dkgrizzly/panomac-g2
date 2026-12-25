@@ -69,7 +69,7 @@ Two Micron `MT47H32M16NF-25E` (`512 Mbit` each) chips across Bank 3 (`DDR2A`, `D
 ### NuBus Slot Assignments (`$F900_0000 - $FEFF_FFFF`)
 - **Slot `$9` (`$F900_0000`):** **DAFB** (`$F900_0000` 4 MB VRAM, `$F980_0000` DAFB control/CLUT/sync regs) driving `DVI0` (`CH7301C 0x76`) and mirrored to `DVI1` (`0x75`) when `DUAL_HEAD=0`. Retains G1's existing resolutions (`512x384` doubled, `640x480`, `800x600`, `1024x768`, `1/2/4/8/16/24-bit`).
 - **Slot `$B` (`$FB00_0000`):** `.ENET` NuBus Ethernet card (`ETH_MODE=NUBUS`, `88E1119R` GMII/MII + `BL=4` DMA + `ETH_MODE` stubbing onboard SONIC).
-- **Slot `$C` (`$FC00_0000`):** `.PanoQD` 2D QuickDraw blitter (`27-bit` DDR2 DMA targeting DAFB VRAM) + secondary `4 MB` framebuffer (`DUAL_HEAD=1` drives `DVI1`; hidden when `DUAL_HEAD=0`).
+- **Slot `$C` (`$FC00_0000`):** `.PanoQD` 2D QuickDraw blitter (`27-bit` DDR2 DMA targeting DAFB VRAM) + secondary `4 MB` framebuffer (`$FC00_8000..$FC40_7FFF` mapped to DDR2 `0x04E0_0000..0x051F_FFFF`; `DUAL_HEAD=1` drives `DVI1` via `rtl/video/mac_slotc_video.v` sharing DAFB `pix_clk`/`pix_clk_90` with `0` extra BUFGs/DCMs; hidden when `DUAL_HEAD=0`).
 - **Slot `$D` (`$FD00_0000`):** `.PanoFPU` (64-bit HW `mul`/`div`/`sqrt` + `CLZ64`, updated for 68040 Line-F frames).
 - **Slot `$E` (`$FE00_0000`):** `.PanoUSB` (clean-room `ulpi_usb_host` `USB3300` + `USB2514` HS/FS/LS + DDR2 DMA + `46 MB` RAMDisk/ROMDisk + UART KVM + XPRAM/Control Panel interface).
 

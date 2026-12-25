@@ -287,12 +287,13 @@ module panomac_g2_top #(
     // Unused debug outputs
     wire [31:0] dbg_pc_u, dbg_addr_u, dbg_sc_u;
     wire [15:0] dbg_tc_u, dbg_wd_u;
-    wire [7:0]  dbg_vr_u, dbg_vg_u, dbg_vb_u;
-    wire [2:0]  dbg_ipl_u, dbg_cop_u, dbg_dd_u;
+    wire [7:0]  dbg_vr_u, dbg_vg_u, dbg_vb_u, dbg_v1r_u, dbg_v1g_u, dbg_v1b_u;
+    wire [2:0]  dbg_ipl_u, dbg_cop_u, dbg_dd_u, dbg_sd_u;
     wire [1:0]  dbg_bs_u;
     wire signed [15:0] dbg_pl_u, dbg_pr_u;
     wire dbg_be_u, dbg_v1_u, dbg_v2_u, dbg_bd_u, dbg_sp_u, dbg_nw_u;
-    wire dbg_hs_u, dbg_vs_u, dbg_de_u, dbg_st_u, dbg_ud_u, dbg_si_u, dbg_ei_u, dbg_fb_u;
+    wire dbg_hs_u, dbg_vs_u, dbg_de_u, dbg_h1_u, dbg_v1s_u, dbg_d1_u, dbg_sv_u;
+    wire dbg_st_u, dbg_ud_u, dbg_si_u, dbg_ei_u, dbg_fb_u;
 
     panomac_g2_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -408,6 +409,14 @@ module panomac_g2_top #(
         .dbg_vid_vsync       (dbg_vs_u),
         .dbg_vid_de          (dbg_de_u),
         .dbg_dafb_depth      (dbg_dd_u),
+        .dbg_vid1_r          (dbg_v1r_u),
+        .dbg_vid1_g          (dbg_v1g_u),
+        .dbg_vid1_b          (dbg_v1b_u),
+        .dbg_vid1_hsync      (dbg_h1_u),
+        .dbg_vid1_vsync      (dbg_v1s_u),
+        .dbg_vid1_de         (dbg_d1_u),
+        .dbg_sc_depth        (dbg_sd_u),
+        .dbg_sc_vbl_irq      (dbg_sv_u),
         .dbg_asc_pcm_l       (dbg_pl_u),
         .dbg_asc_pcm_r       (dbg_pr_u),
         .dbg_asc_sample_tick (dbg_st_u),

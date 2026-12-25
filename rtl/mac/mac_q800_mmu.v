@@ -194,11 +194,11 @@ module mac_q800_mmu #(
                                 ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_C};
                                 ddr2_cacheable = cache_en;
                                 ddr2_is_wp     = rom_wp;
-                            end else if (a24[19:16] == 4'h0) begin
+                            end else if (a24[19:15] == 5'h00) begin
                                 sel_slotC_mmio = 1'b1;
-                            end else if (DUAL_HEAD != 0) begin
+                            end else if (DUAL_HEAD != 0 && (a24[19:15] >= 5'h01) && (a24[19:15] <= 5'h1D)) begin
                                 sel_ddr2       = 1'b1;
-                                ddr2_addr      = 27'h4E0_0000 + {7'd0, a24[19:0]};
+                                ddr2_addr      = 27'h4E0_0000 + {7'd0, (a24[19:15] - 5'd1), a24[14:0]};
                                 ddr2_cacheable = 1'b0;
                                 ddr2_is_wp     = 1'b0;
                             end else begin
@@ -385,11 +385,11 @@ module mac_q800_mmu #(
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_C};
                             ddr2_cacheable = cache_en;
                             ddr2_is_wp     = rom_wp;
-                        end else if (cpu_addr[23:16] == 8'h00) begin
+                        end else if (cpu_addr[23:15] == 9'h000) begin
                             sel_slotC_mmio = 1'b1;
-                        end else if (DUAL_HEAD != 0 && cpu_addr[23:22] == 2'b01) begin
+                        end else if (DUAL_HEAD != 0 && (cpu_addr[23:15] >= 9'h001) && (cpu_addr[23:15] <= 9'h080)) begin
                             sel_ddr2       = 1'b1;
-                            ddr2_addr      = 27'h4E0_0000 + {5'd0, cpu_addr[21:0]};
+                            ddr2_addr      = 27'h4E0_0000 + {4'd0, (cpu_addr[22:15] - 8'd1), cpu_addr[14:0]};
                             ddr2_cacheable = 1'b0;
                             ddr2_is_wp     = 1'b0;
                         end else begin

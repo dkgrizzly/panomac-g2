@@ -13,7 +13,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Complete** |
-| **M5** | Stretch Goals: Pipelined Clean-Room 68040 Core, HW Table-Walking MMU, HW FPU & `DUAL_HEAD=1` Extended Desktop | **Stretch Goal** |
+| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; M5b HW MMU, M5c HW FPU, M5d Clean-Room 68040 Core | **In Progress** |
 
 ---
 
@@ -77,7 +77,18 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
   - Flash images packed via `make panomac-g2-images`: `panomac_g2b_multiboot.bin` (`16 MB`), `panomac_g2c_multiboot.bin` (`8 MB`), and `panomac_g2_standalone.bin` (`8 MB`).
 
 ## M5 — Stretch Goals
-1. **Clean-Room Pipelined 68040 Core:** Native 32-bit core plugging directly into the 32-bit L1 cache bus.
-2. **Hardware 68040 Table-Walking MMU:** ATC + page table walker enabling Mac OS Virtual Memory.
-3. **Hardware 68040 FPU Core:** Native IEEE extended-precision pipeline replacing Line-F emulation.
-4. **Extended Dual-Head Desktop (`DUAL_HEAD=1`):** Independent Slot `$C` framebuffer scanout on `DVI1`.
+### M5a — Extended Dual-Head Desktop (`DUAL_HEAD=1`) — **Complete**
+- Added clean-room Slot `$C` secondary display scanout engine (`rtl/video/mac_slotc_video.v`, `3× RAMB16`: 2× `512×32` ping-pong scanline buffers + `256×24` CLUT) sharing DAFB `pix_clk`/`pix_clk_90` (`0` extra BUFGs/DCMs) with independent `4 MB` VRAM (`0x04E0_0000`), `1/2/4/8/16 bpp`, `640×480` / `800×600` / `512×384` doubled, `BL=4` burst DMA, blanking, solid black outside `vid_de`, and W1C VBL IRQ (`VIA2` Port A bit 3).
+- Updated Slot `$C` VRAM mapping in `rtl/mac/mac_q800_mmu.v` (`$FC00_8000..$FC40_7FFF` 32-bit, `$00C0_8000..$00CE_FFFF` 24-bit) and `fw/slotC_qd/qd_accel.c` (`slotC_decl.bin` `20,940 B`, `fhCRC=0x4B4D9A1F`), wired 6-master DDR2 arbiter (`OWN_VID > OWN_VID1 > OWN_USB > OWN_ETH > OWN_BLT > OWN_CPU`) and `SYS_ID[25]` / `SYS_VIDEO[11:8]` in `rtl/top/panomac_g2_soc.v`.
+- **Verification:**
+  - `make test-slotc-vid-unit` (`tb_mac_slotc_video`): **PASS** (`bursts=438`, `1/2/4/8/16bpp`, `640×480`/`800×600`/`512×384_2x`, `blank=OK`, `vbl_irq=OK`, `black_errs=0`).
+  - Regressions & compliance: `test-m2-g2-unit`, `test-m3-g2-unit`, `test-sonic-unit`, `check-decl-roms` (37 files), `check-licenses` (140 files), `check-privacy` (200 files): **PASS**.
+  - Verilator M5a (`tb_panomac_g2_m5a`, `DUAL_HEAD=1`, `m6_usb_hd.img`, 160M cycles): unpatched `quadra800.rom` booted to Happy Mac on Head 0 (`DVI0`: 8bpp stipple + Happy Mac, `dafb_wr=329,456`, `depth=3`, `black_errs=0`) while `slotC_primary.S` kept sResource `0x80` and painted independent 1bpp stipple on Head 1 (`DVI1`: `sc_wr=19,200`, `depth=0`, `nz_px=153,600`, `black_errs=0`, `head_diff_pixels=306,785`, `eth_rst_dropped=0`). Both `m5a_head0_dvi0.png` and `m5a_head1_dvi1.png` visually verified. (Note: `m6_usb_hd.img` halts at `BAD60009` before Mac OS `InitGDevice` opens secondary displays; `VID_CTRL`/`VID_STAT` W1C VBL IRQ is verified in `tb_mac_slotc_video`.)
+  - Xilinx ISE 14.7 (`DUAL_HEAD=1`, **`Timing errors: 0  Score: 0  (Setup/Max: 0, Hold: 0)`**, 0 DRC errors, `12/16` BUFGs):
+    - `g2b SONIC dh1 d100` (`xc6slx150-2-fgg484`): `3,462,812 B`, `12,904` FFs (`7%`), `23,960` LUTs (`26%`), `8,248` slices (`35%`), `50` RAMB16 + `5` RAMB8, min period `38.342 ns` (`26.1 MHz`).
+    - `g2c SONIC dh1 d100` (`xc6slx100-3-fgg484`): `2,871,636 B`, `12,920` FFs (`10%`), `23,744` LUTs (`37%`), `8,121` slices (`51%`), `50` RAMB16 + `5` RAMB8, min period `33.106 ns` (`30.2 MHz`).
+
+### M5b–M5d — Remaining Stretch Goals
+1. **M5b — Hardware 68040 Table-Walking MMU:** ATC + page table walker enabling Mac OS Virtual Memory.
+2. **M5c — Hardware 68040 FPU Core:** Native IEEE extended-precision pipeline replacing Line-F emulation.
+3. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus.

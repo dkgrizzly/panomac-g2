@@ -167,6 +167,14 @@ module panomac_g2_soc #(
     output wire                  dbg_vid_vsync,
     output wire                  dbg_vid_de,
     output wire [2:0]            dbg_dafb_depth,
+    output wire [7:0]            dbg_vid1_r,
+    output wire [7:0]            dbg_vid1_g,
+    output wire [7:0]            dbg_vid1_b,
+    output wire                  dbg_vid1_hsync,
+    output wire                  dbg_vid1_vsync,
+    output wire                  dbg_vid1_de,
+    output wire [2:0]            dbg_sc_depth,
+    output wire                  dbg_sc_vbl_irq,
     output wire signed [15:0]    dbg_asc_pcm_l,
     output wire signed [15:0]    dbg_asc_pcm_r,
     output wire                  dbg_asc_sample_tick,
@@ -566,6 +574,10 @@ module panomac_g2_soc #(
     wire [MEM_ADDR_W-1:2] vid_dma_addr;
     wire                  vid_dma_rvalid, vid_dma_ready;
 
+    wire                  vid1_dma_req, vid1_dma_we, vid1_dma_burst;
+    wire [MEM_ADDR_W-1:2] vid1_dma_addr;
+    wire                  vid1_dma_rvalid, vid1_dma_ready;
+
     wire                  blt_dma_req, blt_dma_we, blt_dma_burst;
     wire [MEM_ADDR_W-1:2] blt_dma_addr;
     wire [31:0]           blt_dma_wdata0, blt_dma_wdata1, blt_dma_wdata2, blt_dma_wdata3;
@@ -670,41 +682,46 @@ module panomac_g2_soc #(
         .mem_ready       (cpu_mem_ready)
     );
 
-    // 5-Master DDR2 Arbiter: OWN_VID > OWN_USB > OWN_ETH > OWN_BLT > OWN_CPU
+    // 6-Master DDR2 Arbiter: OWN_VID > OWN_VID1 > OWN_USB > OWN_ETH > OWN_BLT > OWN_CPU
     localparam [1:0]
         ARB_IDLE = 2'd0,
         ARB_HOLD = 2'd1,
         ARB_WAIT = 2'd2;
 
     localparam [2:0]
-        OWN_CPU = 3'd0,
-        OWN_BLT = 3'd1,
-        OWN_ETH = 3'd2,
-        OWN_USB = 3'd3,
-        OWN_VID = 3'd4;
+        OWN_CPU  = 3'd0,
+        OWN_BLT  = 3'd1,
+        OWN_ETH  = 3'd2,
+        OWN_USB  = 3'd3,
+        OWN_VID  = 3'd4,
+        OWN_VID1 = 3'd5;
 
     reg [1:0] arb_state = ARB_IDLE;
     reg [2:0] arb_owner = OWN_CPU;
 
-    wire arb_grant_vid = (arb_state == ARB_IDLE) && vid_dma_req;
-    wire arb_grant_usb = (arb_state == ARB_IDLE) && !vid_dma_req && usb_dma_req;
-    wire arb_grant_eth = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && eth_dma_req;
-    wire arb_grant_blt = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && !eth_dma_req && blt_dma_req;
-    wire arb_grant_cpu = (arb_state == ARB_IDLE) && !vid_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req && cpu_mem_req;
+    wire arb_grant_vid  = (arb_state == ARB_IDLE) && vid_dma_req;
+    wire arb_grant_vid1 = (arb_state == ARB_IDLE) && !vid_dma_req && vid1_dma_req;
+    wire arb_grant_usb  = (arb_state == ARB_IDLE) && !vid_dma_req && !vid1_dma_req && usb_dma_req;
+    wire arb_grant_eth  = (arb_state == ARB_IDLE) && !vid_dma_req && !vid1_dma_req && !usb_dma_req && eth_dma_req;
+    wire arb_grant_blt  = (arb_state == ARB_IDLE) && !vid_dma_req && !vid1_dma_req && !usb_dma_req && !eth_dma_req && blt_dma_req;
+    wire arb_grant_cpu  = (arb_state == ARB_IDLE) && !vid_dma_req && !vid1_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req && cpu_mem_req;
 
-    assign mem_req    = arb_grant_vid || arb_grant_usb || arb_grant_eth || arb_grant_blt || arb_grant_cpu;
-    assign mem_we     = arb_grant_vid ? vid_dma_we    :
-                        arb_grant_usb ? usb_dma_we    :
-                        arb_grant_eth ? eth_dma_we    :
-                        arb_grant_blt ? blt_dma_we    : cpu_mem_we;
-    assign mem_burst  = arb_grant_vid ? vid_dma_burst :
-                        arb_grant_usb ? usb_dma_burst :
-                        arb_grant_eth ? eth_dma_burst :
-                        arb_grant_blt ? blt_dma_burst : cpu_mem_burst;
-    assign mem_addr   = arb_grant_vid ? vid_dma_addr  :
-                        arb_grant_usb ? usb_dma_addr  :
-                        arb_grant_eth ? eth_dma_addr  :
-                        arb_grant_blt ? blt_dma_addr  : cpu_mem_addr;
+    assign mem_req    = arb_grant_vid || arb_grant_vid1 || arb_grant_usb || arb_grant_eth || arb_grant_blt || arb_grant_cpu;
+    assign mem_we     = arb_grant_vid  ? vid_dma_we     :
+                        arb_grant_vid1 ? vid1_dma_we    :
+                        arb_grant_usb  ? usb_dma_we     :
+                        arb_grant_eth  ? eth_dma_we     :
+                        arb_grant_blt  ? blt_dma_we     : cpu_mem_we;
+    assign mem_burst  = arb_grant_vid  ? vid_dma_burst  :
+                        arb_grant_vid1 ? vid1_dma_burst :
+                        arb_grant_usb  ? usb_dma_burst  :
+                        arb_grant_eth  ? eth_dma_burst  :
+                        arb_grant_blt  ? blt_dma_burst  : cpu_mem_burst;
+    assign mem_addr   = arb_grant_vid  ? vid_dma_addr   :
+                        arb_grant_vid1 ? vid1_dma_addr  :
+                        arb_grant_usb  ? usb_dma_addr   :
+                        arb_grant_eth  ? eth_dma_addr   :
+                        arb_grant_blt  ? blt_dma_addr   : cpu_mem_addr;
     assign mem_wdata  = arb_grant_usb ? usb_dma_wdata0 :
                         arb_grant_eth ? eth_dma_wdata0 :
                         arb_grant_blt ? blt_dma_wdata0 : cpu_mem_wdata;
@@ -730,22 +747,24 @@ module panomac_g2_soc #(
                         arb_grant_eth ? eth_dma_wstrb3 :
                         arb_grant_blt ? blt_dma_wstrb3 : cpu_mem_wstrb3;
 
-    assign vid_dma_ready  = (arb_state == ARB_IDLE) && mem_ready;
-    assign usb_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req) ||
-                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_USB) && mem_ready);
-    assign eth_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req) ||
-                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_ETH) && mem_ready);
-    assign eth_dma_ack    = arb_grant_eth && mem_ready;
-    assign eth_dma_done   = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_ready;
-    assign blt_dma_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req && !eth_dma_req) ||
-                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_BLT) && mem_ready);
-    assign cpu_mem_ready  = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req) ||
-                            ((arb_state == ARB_WAIT) && (arb_owner == OWN_CPU) && mem_ready);
-    assign vid_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID) && mem_rvalid;
-    assign usb_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_USB) && mem_rvalid;
-    assign eth_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_rvalid;
-    assign blt_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_BLT) && mem_rvalid;
-    assign cpu_mem_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_CPU) && mem_rvalid;
+    assign vid_dma_ready   = (arb_state == ARB_IDLE) && mem_ready;
+    assign vid1_dma_ready  = (arb_state == ARB_IDLE) && mem_ready && !vid_dma_req;
+    assign usb_dma_ready   = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !vid1_dma_req) ||
+                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_USB) && mem_ready);
+    assign eth_dma_ready   = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !vid1_dma_req && !usb_dma_req) ||
+                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_ETH) && mem_ready);
+    assign eth_dma_ack     = arb_grant_eth && mem_ready;
+    assign eth_dma_done    = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH) && mem_ready;
+    assign blt_dma_ready   = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !vid1_dma_req && !usb_dma_req && !eth_dma_req) ||
+                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_BLT) && mem_ready);
+    assign cpu_mem_ready   = ((arb_state == ARB_IDLE) && mem_ready && !vid_dma_req && !vid1_dma_req && !usb_dma_req && !eth_dma_req && !blt_dma_req) ||
+                             ((arb_state == ARB_WAIT) && (arb_owner == OWN_CPU) && mem_ready);
+    assign vid_dma_rvalid  = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID)  && mem_rvalid;
+    assign vid1_dma_rvalid = (arb_state != ARB_IDLE) && (arb_owner == OWN_VID1) && mem_rvalid;
+    assign usb_dma_rvalid  = (arb_state != ARB_IDLE) && (arb_owner == OWN_USB)  && mem_rvalid;
+    assign eth_dma_rvalid  = (arb_state != ARB_IDLE) && (arb_owner == OWN_ETH)  && mem_rvalid;
+    assign blt_dma_rvalid  = (arb_state != ARB_IDLE) && (arb_owner == OWN_BLT)  && mem_rvalid;
+    assign cpu_mem_rvalid  = (arb_state != ARB_IDLE) && (arb_owner == OWN_CPU)  && mem_rvalid;
 
     always @(posedge clk_50 or negedge rst_n) begin
         if (!rst_n) begin
@@ -756,6 +775,9 @@ module panomac_g2_soc #(
                 ARB_IDLE: begin
                     if (arb_grant_vid && mem_ready) begin
                         arb_owner <= OWN_VID;
+                        arb_state <= ARB_HOLD;
+                    end else if (arb_grant_vid1 && mem_ready) begin
+                        arb_owner <= OWN_VID1;
                         arb_state <= ARB_HOLD;
                     end else if (arb_grant_usb && mem_ready) begin
                         arb_owner <= OWN_USB;
@@ -806,7 +828,11 @@ module panomac_g2_soc #(
         reg_boot_overlay
     };
 
-    wire [31:0] sys_video_word = {22'd0, 1'b0, 1'b0, vid_vblank_50, 1'b0, dafb_depth[1:0], 1'b1, mon_sense_mode};
+    wire sc_vid_en_cfg   = (DUAL_HEAD != 0);
+    wire sc_mode_800_cfg = (DUAL_HEAD != 0) && (mon_sense_mode == 3'd2);
+    wire sc_mode_512_cfg = (DUAL_HEAD != 0) && ((mon_sense_mode == 3'd1) || (mon_sense_mode == 3'd3));
+    wire [31:0] sys_video_word = {20'd0, sc_mode_512_cfg, 1'b0, sc_mode_800_cfg, sc_vid_en_cfg,
+                                  vid_vblank_50, 1'b0, dafb_depth[1:0], 1'b1, mon_sense_mode};
 
     wire [31:0] sys_pwr_word = {15'd0, 1'b0, 14'd0, reg_cold_on_reset, 1'b0};
 
@@ -814,7 +840,9 @@ module panomac_g2_soc #(
     always @(*) begin
         case (cpu_addr[5:2])
             4'd0:    sys_rd_word = sys_ctrl_word;
-            4'd1:    sys_rd_word = 32'h504D_0204 | ((ETH_MODE != 0) ? 32'h0100_0000 : 32'd0); // PanoMac G2 M4 ID
+            4'd1:    sys_rd_word = 32'h504D_0205 |
+                                   ((ETH_MODE  != 0) ? 32'h0100_0000 : 32'd0) |
+                                   ((DUAL_HEAD != 0) ? 32'h0200_0000 : 32'd0); // PanoMac G2 M5a ID
             4'd3:    sys_rd_word = reg_sys_scratch;
             4'd4:    sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5:    sys_rd_word = {24'd0, pram_mmio_rdata};
@@ -990,6 +1018,9 @@ module panomac_g2_soc #(
     wire [31:0] gpio_hrdata, spi_hrdata, i2c_hrdata, blt_hrdata, sc_vid_hrdata, usb_hrdata, fpu_hrdata, enet_hrdata;
     wire        gpio_hreadyout, spi_hreadyout, i2c_hreadyout, blt_hreadyout, sc_vid_hreadyout, usb_hreadyout, fpu_hreadyout, enet_hreadyout;
     wire        gpio_hresp, spi_hresp, i2c_hresp, blt_hresp, sc_vid_hresp, usb_hresp, fpu_hresp, enet_hresp;
+    wire [31:0] dafb_sc_hrdata, vid1_hrdata;
+    wire        dafb_sc_hreadyout, vid1_hreadyout;
+    wire        dafb_sc_hresp, vid1_hresp;
 
     wire        ahb_mode_32   = reg_mmu_32bit || reg_boot_overlay || !tc_040_out[15];
     wire        ahb_is_slotB  = ahb_mode_32 ? (ahb_haddr[31:24] == 8'hFB) : (ahb_haddr[23:20] == 4'hB);
@@ -1003,14 +1034,18 @@ module panomac_g2_soc #(
     wire        ahb_sel_enet  = ahb_hsel && ahb_is_slotB && (ETH_MODE != 0);
     wire        ahb_sel_blt   = ahb_hsel && ahb_is_slotC && (ahb_haddr[8] == 1'b0);
     wire        ahb_sel_scvid = ahb_hsel && ahb_is_slotC && (ahb_haddr[8] == 1'b1);
+    wire        ahb_sel_scvid_vid1 = (DUAL_HEAD != 0) && ahb_sel_scvid && (ahb_haddr[7:4] == 4'h0);
+    wire        ahb_sel_scvid_dafb = (DUAL_HEAD != 0) ? (ahb_sel_scvid && (ahb_haddr[7:4] != 4'h0)) : ahb_sel_scvid;
     wire        ahb_sel_fpu   = ahb_hsel && ahb_is_slotD;
     wire        ahb_sel_usb   = ahb_hsel && ahb_is_slotE;
 
     reg [2:0] ahb_dph_sel = 3'd0; // 0=gpio, 1=spi, 2=blt, 3=scvid, 4=usb, 5=i2c, 6=fpu, 7=enet
+    reg       scvid_dph_is_vid1 = 1'b0;
     always @(posedge clk_50 or negedge rst_n) begin
-        if (!rst_n)
-            ahb_dph_sel <= 3'd0;
-        else if (ahb_hready && ahb_hsel && ahb_htrans[1])
+        if (!rst_n) begin
+            ahb_dph_sel       <= 3'd0;
+            scvid_dph_is_vid1 <= 1'b0;
+        end else if (ahb_hready && ahb_hsel && ahb_htrans[1]) begin
             ahb_dph_sel <= ahb_sel_enet  ? 3'd7 :
                            ahb_sel_fpu   ? 3'd6 :
                            ahb_sel_usb   ? 3'd4 :
@@ -1018,7 +1053,13 @@ module panomac_g2_soc #(
                            ahb_sel_blt   ? 3'd2 :
                            ahb_sel_i2c   ? 3'd5 :
                            ahb_sel_spi   ? 3'd1 : 3'd0;
+            scvid_dph_is_vid1 <= ahb_sel_scvid_vid1;
+        end
     end
+
+    assign sc_vid_hrdata    = ((DUAL_HEAD != 0) && scvid_dph_is_vid1) ? vid1_hrdata    : dafb_sc_hrdata;
+    assign sc_vid_hreadyout = ((DUAL_HEAD != 0) && scvid_dph_is_vid1) ? vid1_hreadyout : dafb_sc_hreadyout;
+    assign sc_vid_hresp     = ((DUAL_HEAD != 0) && scvid_dph_is_vid1) ? vid1_hresp     : dafb_sc_hresp;
 
     wire [31:0] ahb_hrdata = (ahb_dph_sel == 3'd7) ? enet_hrdata   :
                              (ahb_dph_sel == 3'd6) ? fpu_hrdata    :
@@ -1416,12 +1457,25 @@ module panomac_g2_soc #(
     wire [7:0]  vid_r, vid_g, vid_b;
     wire        vid_hsync, vid_vsync, vid_de;
 
-    assign dbg_vid_r     = vid_r;
-    assign dbg_vid_g     = vid_g;
-    assign dbg_vid_b     = vid_b;
-    assign dbg_vid_hsync = vid_hsync;
-    assign dbg_vid_vsync = vid_vsync;
-    assign dbg_vid_de    = vid_de;
+    wire [7:0]  vid1_r, vid1_g, vid1_b;
+    wire        vid1_hsync, vid1_vsync, vid1_de;
+    wire [2:0]  sc_depth_out;
+    wire        sc_vbl_irq;
+
+    assign dbg_vid_r      = vid_r;
+    assign dbg_vid_g      = vid_g;
+    assign dbg_vid_b      = vid_b;
+    assign dbg_vid_hsync  = vid_hsync;
+    assign dbg_vid_vsync  = vid_vsync;
+    assign dbg_vid_de     = vid_de;
+    assign dbg_vid1_r     = vid1_r;
+    assign dbg_vid1_g     = vid1_g;
+    assign dbg_vid1_b     = vid1_b;
+    assign dbg_vid1_hsync = vid1_hsync;
+    assign dbg_vid1_vsync = vid1_vsync;
+    assign dbg_vid1_de    = vid1_de;
+    assign dbg_sc_depth   = sc_depth_out;
+    assign dbg_sc_vbl_irq = sc_vbl_irq;
 
     mac_dafb_video #(
         .MEM_ADDR_W (MEM_ADDR_W)
@@ -1437,15 +1491,15 @@ module panomac_g2_soc #(
         .wdata          (cpu_wdata),
         .req_ack        (dafb_ack),
         .rdata          (dafb_rdata),
-        .sc_hsel        (ahb_sel_scvid),
+        .sc_hsel        (ahb_sel_scvid_dafb),
         .sc_htrans      (ahb_htrans),
         .sc_hwrite      (ahb_hwrite),
         .sc_haddr       (ahb_haddr[7:2]),
         .sc_hwdata      (ahb_hwdata),
         .sc_hready_in   (ahb_hready),
-        .sc_hrdata      (sc_vid_hrdata),
-        .sc_hreadyout   (sc_vid_hreadyout),
-        .sc_hresp       (sc_vid_hresp),
+        .sc_hrdata      (dafb_sc_hrdata),
+        .sc_hreadyout   (dafb_sc_hreadyout),
+        .sc_hresp       (dafb_sc_hresp),
         .mon_sense_mode (mon_sense_mode),
         .dafb_depth_out (dafb_depth),
         .dafb_vbl_irq   (dafb_vbl_irq),
@@ -1464,6 +1518,60 @@ module panomac_g2_soc #(
         .vid_vsync      (vid_vsync),
         .vid_de         (vid_de)
     );
+
+    generate
+        if (DUAL_HEAD != 0) begin : gen_dual_head
+            mac_slotc_video #(
+                .MEM_ADDR_W (MEM_ADDR_W),
+                .VRAM_BASE  (27'h4E0_0000)
+            ) u_sc_vid (
+                .clk_50         (clk_50),
+                .rst_n          (rst_n),
+                .pix_clk        (pix_clk),
+                .sc_hsel        (ahb_sel_scvid_vid1),
+                .sc_htrans      (ahb_htrans),
+                .sc_hwrite      (ahb_hwrite),
+                .sc_haddr       (ahb_haddr[3:2]),
+                .sc_hwdata      (ahb_hwdata),
+                .sc_hready_in   (ahb_hready),
+                .sc_hrdata      (vid1_hrdata),
+                .sc_hreadyout   (vid1_hreadyout),
+                .sc_hresp       (vid1_hresp),
+                .mon_sense_mode (mon_sense_mode),
+                .sc_depth_out   (sc_depth_out),
+                .sc_vbl_irq     (sc_vbl_irq),
+                .dma_req        (vid1_dma_req),
+                .dma_we         (vid1_dma_we),
+                .dma_burst      (vid1_dma_burst),
+                .dma_addr       (vid1_dma_addr),
+                .dma_rdata      (mem_rdata),
+                .dma_rvalid     (vid1_dma_rvalid),
+                .dma_ready      (vid1_dma_ready),
+                .vid_r          (vid1_r),
+                .vid_g          (vid1_g),
+                .vid_b          (vid1_b),
+                .vid_hsync      (vid1_hsync),
+                .vid_vsync      (vid1_vsync),
+                .vid_de         (vid1_de)
+            );
+        end else begin : gen_mirror_head
+            assign vid1_hrdata    = 32'd0;
+            assign vid1_hreadyout = 1'b1;
+            assign vid1_hresp     = 1'b0;
+            assign sc_depth_out   = 3'd0;
+            assign sc_vbl_irq     = 1'b0;
+            assign vid1_dma_req   = 1'b0;
+            assign vid1_dma_we    = 1'b0;
+            assign vid1_dma_burst = 1'b0;
+            assign vid1_dma_addr  = {(MEM_ADDR_W-2){1'b0}};
+            assign vid1_r         = vid_r;
+            assign vid1_g         = vid_g;
+            assign vid1_b         = vid_b;
+            assign vid1_hsync     = vid_hsync;
+            assign vid1_vsync     = vid_vsync;
+            assign vid1_de        = vid_de;
+        end
+    endgenerate
 
     dvi_ch7301_tx #(.HAS_CLK_N(1)) u_dvi0 (
         .pix_clk     (pix_clk),
@@ -1484,19 +1592,19 @@ module panomac_g2_soc #(
         .dvi_reset_n (dvi0_reset_n)
     );
 
-    // DUAL_HEAD=0 mirrors DAFB output identically onto DVI1
+    // DUAL_HEAD=0 mirrors DAFB output identically onto DVI1; DUAL_HEAD=1 drives Slot $C video
     wire dvi1_clk_n_unused;
     assign dvi1_clk_n = 1'b0;
     dvi_ch7301_tx #(.HAS_CLK_N(0)) u_dvi1 (
         .pix_clk     (pix_clk),
         .pix_clk_90  (pix_clk_90),
         .rst_n       (rst_n),
-        .hsync_in    (vid_hsync),
-        .vsync_in    (vid_vsync),
-        .de_in       (vid_de),
-        .r_in        (vid_r),
-        .g_in        (vid_g),
-        .b_in        (vid_b),
+        .hsync_in    (vid1_hsync),
+        .vsync_in    (vid1_vsync),
+        .de_in       (vid1_de),
+        .r_in        (vid1_r),
+        .g_in        (vid1_g),
+        .b_in        (vid1_b),
         .dvi_hsync   (dvi1_hsync),
         .dvi_vsync   (dvi1_vsync),
         .dvi_de      (dvi1_de),
@@ -1566,7 +1674,7 @@ module panomac_g2_soc #(
         .wdata      (cpu_wdata),
         .req_ack    (via2_ack),
         .rdata      (via2_rdata),
-        .slot_irq_n ({~dafb_vbl_irq, ~usb_irq, 1'b1, 1'b1, ~((ETH_MODE != 0) && eth_irq), 1'b1, 1'b1}),
+        .slot_irq_n ({~dafb_vbl_irq, ~usb_irq, 1'b1, ~((DUAL_HEAD != 0) && sc_vbl_irq), ~((ETH_MODE != 0) && eth_irq), 1'b1, 1'b1}),
         .asc_irq    (asc_irq),
         .esp_irq    (1'b0),
         .esp_drq    (1'b0),

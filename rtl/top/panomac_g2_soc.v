@@ -18,7 +18,8 @@ module panomac_g2_soc #(
     parameter integer MEM_ADDR_W    = 27,
     parameter integer DUAL_HEAD     = 0,
     parameter integer ETH_MODE      = 0, // 0=SONIC stub, 1=NuBus .ENET
-    parameter integer HW_MMU        = 1  // 1=Hardware MC68040 table-walking MMU
+    parameter integer HW_MMU        = 1, // 1=Hardware MC68040 table-walking MMU
+    parameter integer HW_FPU        = 1  // 1=Hardware MC68040 extended-precision FPU
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -183,6 +184,9 @@ module panomac_g2_soc #(
     output wire                  dbg_sonic_irq,
     output wire                  dbg_eth_irq,
     output wire                  dbg_fpu_busy,
+    output wire [31:0]           dbg_fpu_ops,
+    output wire [31:0]           dbg_fpu_traps,
+    output wire [31:0]           dbg_fpu_fsave,
     output wire [31:0]           dbg_urp_040,
     output wire [31:0]           dbg_srp_040,
     output wire [31:0]           dbg_itt0_040,
@@ -330,6 +334,30 @@ module panomac_g2_soc #(
     wire        mmusr_040_we;
     wire [31:0] mmusr_040_in;
 
+    // 68040 Hardware FPU Coprocessor wires (M5c)
+    wire        hw_fpu_active;
+    wire        hw_fpu_start;
+    wire [15:0] hw_fpu_opcode;
+    wire [31:0] hw_fpu_inst_pc;
+    wire        hw_fpu_svmode;
+    wire [31:0] hw_fpu_reg_rdata;
+    wire        hw_fpu_done;
+    wire [31:0] hw_fpu_next_pc;
+    wire        hw_fpu_trap_en;
+    wire        hw_fpu_trap_fmt2;
+    wire [7:0]  hw_fpu_trap_vec;
+    wire [31:0] hw_fpu_trap_ea;
+    wire [1:0]  hw_fpu_busstate;
+    wire [31:0] hw_fpu_bus_addr;
+    wire [15:0] hw_fpu_bus_wdata;
+    wire        hw_fpu_bus_nuds;
+    wire        hw_fpu_bus_nlds;
+    wire [3:0]  hw_fpu_reg_ridx;
+    wire        hw_fpu_reg_we;
+    wire [3:0]  hw_fpu_reg_widx;
+    wire [31:0] hw_fpu_reg_wdata;
+    wire        hw_fpu_busy;
+
     wire        cpu_clkena;
     wire [15:0] cpu_rdata_raw;
     wire        cpu_berr;
@@ -400,6 +428,22 @@ module panomac_g2_soc #(
         .hw_mmu_en        (HW_MMU != 0),
         .mmusr_040_we     (mmusr_040_we),
         .mmusr_040_in     (mmusr_040_in),
+        .hw_fpu_en        (HW_FPU != 0),
+        .fpu_done         (hw_fpu_done),
+        .fpu_next_pc      (hw_fpu_next_pc),
+        .fpu_trap_en      (hw_fpu_trap_en),
+        .fpu_trap_fmt2    (hw_fpu_trap_fmt2),
+        .fpu_trap_vec     (hw_fpu_trap_vec),
+        .fpu_trap_ea      (hw_fpu_trap_ea),
+        .fpu_busstate     (hw_fpu_busstate),
+        .fpu_bus_addr     (hw_fpu_bus_addr),
+        .fpu_bus_wdata    (hw_fpu_bus_wdata),
+        .fpu_bus_nuds     (hw_fpu_bus_nuds),
+        .fpu_bus_nlds     (hw_fpu_bus_nlds),
+        .fpu_reg_ridx     (hw_fpu_reg_ridx),
+        .fpu_reg_we       (hw_fpu_reg_we),
+        .fpu_reg_widx     (hw_fpu_reg_widx),
+        .fpu_reg_wdata    (hw_fpu_reg_wdata),
         .addr_out         (cpu_addr),
         .data_write       (cpu_wdata),
         .nWr              (cpu_nwr),
@@ -426,7 +470,50 @@ module panomac_g2_soc #(
         .dtt0_040_out     (dtt0_040_out),
         .dtt1_040_out     (dtt1_040_out),
         .dfc_out          (dfc_out),
-        .c040_mmu_op      (c040_mmu_op)
+        .c040_mmu_op      (c040_mmu_op),
+        .fpu_active       (hw_fpu_active),
+        .fpu_start        (hw_fpu_start),
+        .fpu_opcode       (hw_fpu_opcode),
+        .fpu_inst_pc      (hw_fpu_inst_pc),
+        .fpu_svmode       (hw_fpu_svmode),
+        .fpu_reg_rdata    (hw_fpu_reg_rdata)
+    );
+
+    // -------------------------------------------------------------------------
+    // Hardware MC68040 IEEE-754 Extended-Precision FPU (M5c)
+    // -------------------------------------------------------------------------
+    mac_fpu68040 u_hw_fpu (
+        .clk           (clk_50),
+        .rst_n         (rst_n),
+        .hw_fpu_en     (HW_FPU != 0),
+        .fpu_active    (hw_fpu_active),
+        .fpu_start     (hw_fpu_start),
+        .fpu_opcode    (hw_fpu_opcode),
+        .fpu_inst_pc   (hw_fpu_inst_pc),
+        .fpu_svmode    (hw_fpu_svmode),
+        .fpu_done      (hw_fpu_done),
+        .fpu_next_pc   (hw_fpu_next_pc),
+        .fpu_trap_en   (hw_fpu_trap_en),
+        .fpu_trap_fmt2 (hw_fpu_trap_fmt2),
+        .fpu_trap_vec  (hw_fpu_trap_vec),
+        .fpu_trap_ea   (hw_fpu_trap_ea),
+        .clkena_in     (cpu_clkena),
+        .data_in       (cpu_rdata_raw),
+        .berr          (cpu_berr),
+        .fpu_busstate  (hw_fpu_busstate),
+        .fpu_bus_addr  (hw_fpu_bus_addr),
+        .fpu_bus_wdata (hw_fpu_bus_wdata),
+        .fpu_bus_nuds  (hw_fpu_bus_nuds),
+        .fpu_bus_nlds  (hw_fpu_bus_nlds),
+        .fpu_reg_ridx  (hw_fpu_reg_ridx),
+        .fpu_reg_rdata (hw_fpu_reg_rdata),
+        .fpu_reg_we    (hw_fpu_reg_we),
+        .fpu_reg_widx  (hw_fpu_reg_widx),
+        .fpu_reg_wdata (hw_fpu_reg_wdata),
+        .dbg_fpu_busy  (hw_fpu_busy),
+        .dbg_fpu_ops   (dbg_fpu_ops),
+        .dbg_fpu_traps (dbg_fpu_traps),
+        .dbg_fpu_fsave (dbg_fpu_fsave)
     );
 
     wire is_iack    = (cpu_fc == 3'b111);
@@ -961,7 +1048,8 @@ module panomac_g2_soc #(
             4'd1:    sys_rd_word = 32'h504D_0205 |
                                    ((ETH_MODE  != 0) ? 32'h0100_0000 : 32'd0) |
                                    ((DUAL_HEAD != 0) ? 32'h0200_0000 : 32'd0) |
-                                   ((HW_MMU    != 0) ? 32'h0400_0000 : 32'd0); // PanoMac G2 M5b ID
+                                   ((HW_MMU    != 0) ? 32'h0400_0000 : 32'd0) |
+                                   ((HW_FPU    != 0) ? 32'h0800_0000 : 32'd0); // PanoMac G2 M5c ID
             4'd3:    sys_rd_word = reg_sys_scratch;
             4'd4:    sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5:    sys_rd_word = {24'd0, pram_mmio_rdata};
@@ -1399,7 +1487,7 @@ module panomac_g2_soc #(
         .hreadyout (fpu_hreadyout),
         .hresp     (fpu_hresp)
     );
-    assign dbg_fpu_busy = u_fpu_math.busy;
+    assign dbg_fpu_busy = (HW_FPU != 0) ? hw_fpu_busy : u_fpu_math.busy;
 
     // -------------------------------------------------------------------------
     // Ethernet Subsystem: ETH_MODE=0 (SONIC @ $50F0_A000) / ETH_MODE=1 (Slot $B .ENET)

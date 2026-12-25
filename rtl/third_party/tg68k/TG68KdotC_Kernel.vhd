@@ -156,7 +156,29 @@ entity TG68KdotC_Kernel is
 		c040_mmu_op				: out std_logic_vector(2 downto 0);
 		hw_mmu_en				: in std_logic:='0';
 		mmusr_040_we			: in std_logic:='0';
-		mmusr_040_in			: in std_logic_vector(31 downto 0):=(others => '0')
+		mmusr_040_in			: in std_logic_vector(31 downto 0):=(others => '0');
+		hw_fpu_en				: in std_logic:='0';
+		fpu_done					: in std_logic:='0';
+		fpu_next_pc				: in std_logic_vector(31 downto 0):=(others => '0');
+		fpu_trap_en				: in std_logic:='0';
+		fpu_trap_fmt2			: in std_logic:='0';
+		fpu_trap_vec			: in std_logic_vector(7 downto 0):=(others => '0');
+		fpu_trap_ea				: in std_logic_vector(31 downto 0):=(others => '0');
+		fpu_busstate			: in std_logic_vector(1 downto 0):="01";
+		fpu_bus_addr			: in std_logic_vector(31 downto 0):=(others => '0');
+		fpu_bus_wdata			: in std_logic_vector(15 downto 0):=(others => '0');
+		fpu_bus_nuds			: in std_logic:='1';
+		fpu_bus_nlds			: in std_logic:='1';
+		fpu_reg_ridx			: in std_logic_vector(3 downto 0):=(others => '0');
+		fpu_reg_we				: in std_logic:='0';
+		fpu_reg_widx			: in std_logic_vector(3 downto 0):=(others => '0');
+		fpu_reg_wdata			: in std_logic_vector(31 downto 0):=(others => '0');
+		fpu_active				: out std_logic;
+		fpu_start				: out std_logic;
+		fpu_opcode				: out std_logic_vector(15 downto 0);
+		fpu_inst_pc				: out std_logic_vector(31 downto 0);
+		fpu_svmode				: out std_logic;
+		fpu_reg_rdata			: out std_logic_vector(31 downto 0)
 		);
 end TG68KdotC_Kernel;
 
@@ -418,6 +440,11 @@ architecture logic of TG68KdotC_Kernel is
 	signal m16_bus_wr			: std_logic;
 	signal m16_bus_addr			: std_logic_vector(31 downto 0);
 	signal m16_bus_wdata		: std_logic_vector(15 downto 0);
+	-- 68040 FPU Coprocessor Handshake
+	signal FC_int				: std_logic_vector(2 downto 0) := "101";
+	signal fpu_start_r			: std_logic := '0';
+	signal fpu_trap_active		: std_logic := '0';
+	signal fpu_trap_ea_r		: std_logic_vector(31 downto 0) := (others => '0');
 	
 
 	signal set					: bit_vector(lastOpcBit downto 0);
@@ -500,8 +527,17 @@ ALU: TG68K_ALU
    regin_out <= regin;
 
 
-	nWr <= '0' WHEN state="11" ELSE '1';
-	busstate <= state;
+	nWr <= '0' WHEN (micro_state = fpu_exec AND fpu_busstate = "11") OR (micro_state /= fpu_exec AND state = "11") ELSE '1';
+	busstate <= fpu_busstate WHEN micro_state = fpu_exec ELSE state;
+	FC <= (SVmode & "10") WHEN (micro_state = fpu_exec AND fpu_busstate = "00") ELSE
+	      (SVmode & "01") WHEN (micro_state = fpu_exec) ELSE
+	      FC_int;
+	fpu_active <= '1' WHEN micro_state = fpu_exec ELSE '0';
+	fpu_start <= fpu_start_r;
+	fpu_opcode <= opcode;
+	fpu_inst_pc <= exe_pc;
+	fpu_svmode <= SVmode;
+	fpu_reg_rdata <= regfile(conv_integer(fpu_reg_ridx));
 	nResetOut <= '0' WHEN exec(opcRESET)='1' ELSE '1';
 	pmmu_op <= '1' WHEN pmmu_stub_en='1' AND decodeOPC='1' AND clkena_lw='1' AND cpu(1)='1' AND opcode(15 downto 6)="1111000000" ELSE '0';
 	c040_cache_op <= c040_cache_op_r;
@@ -525,8 +561,8 @@ ALU: TG68K_ALU
 	-- does shift for byte access. note active low me
 	-- should produce address error on 68000
 	memmaskmux <= memmask when addr(0) = '1' else memmask(4 downto 0) & '1';
-	nUDS <= memmaskmux(5);
-	nLDS <= memmaskmux(4);
+	nUDS <= fpu_bus_nuds WHEN micro_state = fpu_exec ELSE memmaskmux(5);
+	nLDS <= fpu_bus_nlds WHEN micro_state = fpu_exec ELSE memmaskmux(4);
 	clkena_lw <= '1' WHEN clkena_in='1' AND memmaskmux(3)='1' ELSE '0';
 	clr_berr <= '1' WHEN setopcode='1' AND trap_berr='1' ELSE '0';
 	
@@ -631,12 +667,15 @@ PROCESS (long_start, reg_QB, data_write_tmp, exec, data_read, data_write_mux, me
 		IF m16_bus_wr='1' THEN
 			data_write <= m16_bus_wdata;
 		END IF;
+		IF micro_state = fpu_exec THEN
+			data_write <= fpu_bus_wdata;
+		END IF;
 	END PROCESS;
 	
 -----------------------------------------------------------------------------
 -- Registerfile
 -----------------------------------------------------------------------------
-PROCESS (clk, regfile, RDindex_A, RDindex_B, exec)
+PROCESS (clk, regfile, RDindex_A, RDindex_B, exec, fpu_reg_ridx)
 	BEGIN
 		reg_QA <= regfile(RDindex_A);
 		reg_QB <= regfile(RDindex_B);
@@ -648,6 +687,9 @@ PROCESS (clk, regfile, RDindex_A, RDindex_B, exec)
 				RDindex_B <= conv_integer(rf_source_addr(3 downto 0));
 				IF Wwrena='1' THEN
 					regfile(RDindex_A) <= regin;
+				END IF;
+				IF micro_state = fpu_exec AND fpu_reg_we = '1' THEN
+					regfile(conv_integer(fpu_reg_widx)) <= fpu_reg_wdata;
 				END IF;
 				
 				IF exec(to_USP)='1' OR (cpu_040_en='1' AND exec(movec_wr)='1' AND brief(11 downto 0)=X"800") THEN
@@ -883,7 +925,11 @@ PROCESS (clk)
 					data_write_tmp <= TG68_PC_add;
 -- paste and copy form TH	---------	
 				elsif micro_state=trap00 THEN
-					data_write_tmp <= exe_pc; --TH
+					IF fpu_trap_active = '1' THEN
+						data_write_tmp <= fpu_trap_ea_r;
+					ELSE
+						data_write_tmp <= exe_pc; --TH
+					END IF;
 					useStackframe2<='1';
 					writePCnext <= trap_trap OR trap_trapv OR exec(trap_chk) OR Z_error;
 				elsif micro_state = trap_berr_pad then
@@ -1021,6 +1067,10 @@ PROCESS (clk, setdisp, memaddr_a, briefdata, memaddr_delta, setdispbyte, datatyp
 				IF trap_interrupt='1' or set_vectoraddr = '1' THEN
 					trap_vector(9 downto 0) <= IPL_vec & "00";      --TH
 				END IF;	
+				IF micro_state = fpu_exec AND fpu_done = '1' AND fpu_trap_en = '1' THEN
+					trap_vector(31 downto 10) <= (others => '0');
+					trap_vector(9 downto 0) <= fpu_trap_vec & "00";
+				END IF;
 			END IF;
 		END IF;
 		IF use_VBR_Stackframe='1' THEN
@@ -1095,7 +1145,10 @@ PROCESS (clk, setdisp, memaddr_a, briefdata, memaddr_delta, setdispbyte, datatyp
 
 		memaddr_delta <= memaddr_delta_rega + memaddr_delta_regb;
 		-- if access done, and not aligned, don't increment
-		IF m16_bus_en='1' THEN
+		IF micro_state = fpu_exec THEN
+			addr <= fpu_bus_addr;
+			addr_out <= fpu_bus_addr;
+		ELSIF m16_bus_en='1' THEN
 			addr <= m16_bus_addr;
 			addr_out <= m16_bus_addr;
 		ELSE
@@ -1211,13 +1264,19 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 						TG68_PC <= data_read;
 					ELSIF exec(ea_to_pc)='1' THEN
 						TG68_PC <= addr;
+					ELSIF micro_state = fpu_exec AND fpu_done = '1' THEN
+						TG68_PC <= fpu_next_pc;
 					ELSIF (state ="00" OR TG68_PC_brw = '1') AND stop='0'  THEN				
 						TG68_PC <= TG68_PC_add;
 					END IF;	
 					if trap_berr='0' then
 						if berr='1' and make_berr='0' then
 							berr_addr <= addr;
-							berr_rw   <= NOT state(0);
+							if micro_state = fpu_exec then
+								berr_rw <= NOT fpu_busstate(0);
+							else
+								berr_rw <= NOT state(0);
+							end if;
 							make_berr <= '1';
 						end if;
 					end if;
@@ -1297,10 +1356,10 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 						alu_bf_ffo_offset <= bf_full_offset+bf_width+1;
 					END IF;
 					memread <= "1111";
-					FC(1) <= NOT setstate(1) OR (PCbase AND NOT setstate(0));
-					FC(0) <= setstate(1) AND (NOT PCbase OR setstate(0));
+					FC_int(1) <= NOT setstate(1) OR (PCbase AND NOT setstate(0));
+					FC_int(0) <= setstate(1) AND (NOT PCbase OR setstate(0));
 					IF interrupt='1' THEN
-						FC(1 downto 0) <= "11";
+						FC_int(1 downto 0) <= "11";
 					END IF;	
 					
 					IF state="11" THEN
@@ -1314,7 +1373,7 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 						addrvalue <= '0';
 					ELSIF execOPC='1' AND exec_write_back='1' THEN
 						state <= "11";
-						FC(1 downto 0) <= "01";
+						FC_int(1 downto 0) <= "01";
 						memmask <= wbmemmask;
 						addrvalue <= '0';
 					ELSE	
@@ -1508,7 +1567,7 @@ PROCESS (clk, Reset, FlagsSR, last_data_read, OP2out, exec)
 		
 		IF rising_edge(clk) THEN
 			IF Reset='1' THEN
-				FC(2) <= '1';
+				FC_int(2) <= '1';
 				SVmode <= '1';
 				preSVmode <= '1';
 				FlagsSR <= "00100111";
@@ -1522,14 +1581,15 @@ PROCESS (clk, Reset, FlagsSR, last_data_read, OP2out, exec)
 						SVmode <= preSVmode;
 					END IF;	
 				END IF;
-				IF trap_berr='1' OR trap_illegal='1' OR trap_addr_error='1' OR trap_priv='1' OR trap_1010='1' OR trap_1111='1' THEN
+				IF trap_berr='1' OR trap_illegal='1' OR trap_addr_error='1' OR trap_priv='1' OR trap_1010='1' OR trap_1111='1' OR
+				   (micro_state = fpu_exec AND fpu_done = '1' AND fpu_trap_en = '1') THEN
 					make_trace <= '0';
 					FlagsSR(7) <= '0';
 				END IF;
 				IF set(changeMode)='1' THEN
 					preSVmode <= NOT preSVmode;
 					FlagsSR(5) <= NOT preSVmode;
-					FC(2) <= NOT preSVmode;
+					FC_int(2) <= NOT preSVmode;
 				END IF;
 				IF micro_state=trap3 THEN
 					FlagsSR(7) <= '0';
@@ -1545,12 +1605,12 @@ PROCESS (clk, Reset, FlagsSR, last_data_read, OP2out, exec)
 				END IF;	
 				IF exec(to_SR)='1' THEN
 					FlagsSR(7 downto 0) <= SRin;	--SR
-					FC(2) <= SRin(5);
+					FC_int(2) <= SRin(5);
 				ELSIF exec(update_FC)='1' THEN
-					FC(2) <= FlagsSR(5);
+					FC_int(2) <= FlagsSR(5);
 				END IF;
 				IF interrupt='1' THEN
-					FC(2) <= '1';
+					FC_int(2) <= '1';
 				END IF;	
 				IF cpu(1)='0' THEN
 					FlagsSR(4) <= '0';
@@ -1568,7 +1628,8 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		 build_bcd, set_Z_error, trapd, movem_run, last_data_read, set, set_V_Flag, z_error, trap_trace, trap_interrupt,
 		 SVmode, preSVmode, stop, long_done, ea_only, setstate, addrvalue, execOPC, exec_write_back, exe_datatype,
 		 datatype, interrupt, c_out, trapmake, rot_cnt, brief, addr, trap_trapv, last_data_in, use_VBR_Stackframe,
-		 long_start, set_datatype, sndOPC, set_exec, exec, ea_build_now, reg_QA, reg_QB, make_berr, trap_berr, berr_cnt)
+		 long_start, set_datatype, sndOPC, set_exec, exec, ea_build_now, reg_QA, reg_QB, make_berr, trap_berr, berr_cnt,
+		 hw_fpu_en, fpu_done, fpu_trap_en, fpu_trap_fmt2)
 	BEGIN
 		TG68_PC_brw <= '0';	
 		setstate <= "00";
@@ -3271,9 +3332,19 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 						setstate <= "00";
 						next_micro_state <= m16_ext1;
 					END IF;
-				ELSIF cpu_040_en='1' AND opcode(11 downto 9)="001" THEN -- 68040 FPU / FSAVE / FRESTORE -> Line-F
-					trap_1111 <= '1';
-					trapmake <= '1';
+				ELSIF cpu_040_en='1' AND opcode(11 downto 9)="001" THEN -- 68040 FPU / FSAVE / FRESTORE
+					IF hw_fpu_en='1' THEN
+						IF opcode(8 downto 7)="10" AND SVmode='0' THEN
+							trap_priv <= '1';
+							trapmake <= '1';
+						ELSIF decodeOPC='1' THEN
+							setstate <= "01";
+							next_micro_state <= fpu_exec;
+						END IF;
+					ELSE
+						trap_1111 <= '1';
+						trapmake <= '1';
+					END IF;
 				ELSIF pmmu_stub_en='1' AND cpu(1)='1' AND opcode(11 downto 6)="000000" THEN -- PanoMac 68030 PMMU stub (0xF000..0xF03F)
 					ea_only <= '1';
 					IF decodeOPC='1' THEN
@@ -3922,7 +3993,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 					END IF;
 
 				WHEN trap1 =>		-- TRAP
-					IF trap_interrupt='1' OR trap_trace='1' OR trap_berr='1' THEN
+					IF trap_interrupt='1' OR trap_trace='1' OR trap_berr='1' OR fpu_trap_active='1' THEN
 						writePC <= '1';
 					END IF;
 					set(presub) <= '1';
@@ -4259,6 +4330,30 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 				WHEN m16_wb2 =>
 					setstate <= "00";
 					next_micro_state <= idle;
+
+				WHEN fpu_exec =>
+					setstate <= "01";
+					skipFetch <= '0';
+					IF fpu_done='1' THEN
+						IF fpu_trap_en='1' THEN
+							IF fpu_trap_fmt2='1' THEN
+								next_micro_state <= trap00;
+							ELSE
+								next_micro_state <= trap0;
+							END IF;
+							IF preSVmode='0' THEN
+								set(changeMode) <= '1';
+							END IF;
+						ELSE
+							next_micro_state <= fpu_done_st;
+						END IF;
+					ELSE
+						next_micro_state <= fpu_exec;
+					END IF;
+
+				WHEN fpu_done_st =>
+					setstate <= "00";
+					next_micro_state <= nop;
 	
 				WHEN OTHERS => NULL;
 			END CASE;
@@ -4273,6 +4368,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 	  c040_cache_op_r <= "000";
 	  c040_mmu_op_r   <= "000";
 	  c040_ptest_wr   <= '0';
+	  fpu_start_r     <= '0';
 	  if Reset = '1' then
 		c040_op_is_cache <= '0';
 		c040_op_is_ptest <= '0';
@@ -4292,7 +4388,21 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 		m16_ax_inc       <= '0';
 		m16_ay_inc       <= '0';
 		m16_idx          <= "000";
+		fpu_trap_active  <= '0';
+		fpu_trap_ea_r    <= (others => '0');
 	  elsif clkena_lw = '1' then
+		if setopcode = '1' then
+		  fpu_trap_active <= '0';
+		end if;
+		if micro_state = fpu_exec and fpu_done = '1' and fpu_trap_en = '1' then
+		  fpu_trap_active <= '1';
+		  fpu_trap_ea_r   <= fpu_trap_ea;
+		end if;
+		if cpu_040_en = '1' and hw_fpu_en = '1' and decodeOPC = '1' and
+		   opcode(15 downto 9) = "1111001" and
+		   not (opcode(8 downto 7) = "10" and SVmode = '0') then
+		  fpu_start_r <= '1';
+		end if;
 		if cpu_040_en = '1' and decodeOPC = '1' and opcode(15 downto 12) = "1111" then
 		  if opcode(11 downto 8) = "0100" then
 			c040_op_is_cache <= '1';

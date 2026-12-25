@@ -149,47 +149,67 @@ int16_t fpu_driver_open(void *pb_ptr, void *dce_ptr, void *tramp_fn, void *vbl_f
     st->magic = PMFD_MAGIC;
     st->slot  = slot;
 
-    if (tramp_fn)
-        fpu_install(&st->ctx, fpu_clean_ptr(tramp_fn));
+    uint32_t sys_base = fpu_sys_base();
+    uint32_t sys_id   = *(volatile uint32_t *)(uintptr_t)(sys_base + 0x04u);
 
     st->ctx.is_040     = (*(volatile uint8_t *)0x012Fu >= 4u) ? 1u : 0u; /* CPUFlag >= 68040 */
     st->ctx.slot       = slot;
     st->ctx.hw_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
     st->ctx.hw_base_24 = ((uint32_t)slot << 20);
-    uint32_t base = st->ctx.hw_base_32;
-    if (!fpu_mmu32())
-        base = st->ctx.hw_base_24;
-    if (*(volatile uint32_t *)(uintptr_t)(base + FPU_HW_ID) == FPU_HW_ID_MAGIC) {
-        *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_STATUS) = FPU_STAT_RESET;
-        st->ctx.hw_present = 1u;
-        st->ctx.hw_enabled = 1u;
-    } else {
-        st->ctx.hw_present = 0u;
-        st->ctx.hw_enabled = 0u;
-    }
 
-    if (vbl_fn) {
-        void *clean_vbl = fpu_clean_ptr(vbl_fn);
-        if (st->vbl.vblAddr != (uint32_t)(uintptr_t)clean_vbl) {
-            st->vbl.qLink    = 0u;
-            st->vbl.qType    = 1;
-            st->vbl.vblAddr  = (uint32_t)(uintptr_t)clean_vbl;
-            st->vbl.vblCount = 1;
-            st->vbl.vblPhase = 0;
-            st->vbl.st       = st;
-            mac_vinstall(&st->vbl);
+    if ((sys_id & 0x08000000u) != 0u) {
+        /* HW_FPU=1: native 68040 hardware FPU active; preserve Apple ROM/FPSP Vector 11 */
+        fpu_init_ctx(&st->ctx);
+        st->ctx.is_040     = (*(volatile uint8_t *)0x012Fu >= 4u) ? 1u : 0u;
+        st->ctx.slot       = slot;
+        st->ctx.hw_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
+        st->ctx.hw_base_24 = ((uint32_t)slot << 20);
+        st->ctx.hw_present = 2u;
+        st->ctx.hw_enabled = 1u;
+        st->ctx.installed  = 0u;
+    } else {
+        if (tramp_fn)
+            fpu_install(&st->ctx, fpu_clean_ptr(tramp_fn));
+
+        st->ctx.is_040     = (*(volatile uint8_t *)0x012Fu >= 4u) ? 1u : 0u; /* CPUFlag >= 68040 */
+        st->ctx.slot       = slot;
+        st->ctx.hw_base_32 = 0xF0000000u | ((uint32_t)slot << 24);
+        st->ctx.hw_base_24 = ((uint32_t)slot << 20);
+        uint32_t base = st->ctx.hw_base_32;
+        if (!fpu_mmu32())
+            base = st->ctx.hw_base_24;
+        if (*(volatile uint32_t *)(uintptr_t)(base + FPU_HW_ID) == FPU_HW_ID_MAGIC) {
+            *(volatile uint32_t *)(uintptr_t)(base + FPU_HW_STATUS) = FPU_STAT_RESET;
+            st->ctx.hw_present = 1u;
+            st->ctx.hw_enabled = 1u;
+        } else {
+            st->ctx.hw_present = 0u;
+            st->ctx.hw_enabled = 0u;
+        }
+
+        if (vbl_fn) {
+            void *clean_vbl = fpu_clean_ptr(vbl_fn);
+            if (st->vbl.vblAddr != (uint32_t)(uintptr_t)clean_vbl) {
+                st->vbl.qLink    = 0u;
+                st->vbl.qType    = 1;
+                st->vbl.vblAddr  = (uint32_t)(uintptr_t)clean_vbl;
+                st->vbl.vblCount = 1;
+                st->vbl.vblPhase = 0;
+                st->vbl.st       = st;
+                mac_vinstall(&st->vbl);
+            }
         }
     }
 
     *(volatile uint16_t *)0x0B22u |= 0x1000u; /* HwCfgFlags: FPU present */
-    *(volatile uint32_t *)(uintptr_t)(fpu_sys_base() + 0x0Cu) = PMDO_MAGIC;
+    *(volatile uint32_t *)(uintptr_t)(sys_base + 0x0Cu) = PMDO_MAGIC;
     st->open_ok = 1u;
     return ERR_NO_ERR;
 }
 
 void fpu_vbl_poll(fpu_drvr_state_t *st)
 {
-    if (!st || st->magic != PMFD_MAGIC)
+    if (!st || st->magic != PMFD_MAGIC || !st->ctx.installed)
         return;
     fpu_ensure_vector(&st->ctx);
 }
@@ -200,7 +220,8 @@ int16_t fpu_driver_ctl(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return ERR_CONTROL;
 
-    fpu_ensure_vector(&st->ctx);
+    if (st->ctx.installed)
+        fpu_ensure_vector(&st->ctx);
 
     uint8_t *pb = (uint8_t *)fpu_clean_ptr(pb_ptr);
     uint16_t cs = *(uint16_t *)(pb + 26u);
@@ -220,7 +241,8 @@ int16_t fpu_driver_status(void *pb_ptr, void *dce_ptr)
     if (!st || !pb_ptr)
         return ERR_STATUS;
 
-    fpu_ensure_vector(&st->ctx);
+    if (st->ctx.installed)
+        fpu_ensure_vector(&st->ctx);
 
     uint8_t *pb = (uint8_t *)fpu_clean_ptr(pb_ptr);
     uint16_t cs = *(uint16_t *)(pb + 26u);
@@ -247,7 +269,8 @@ int16_t fpu_driver_close(void *pb_ptr, void *dce_ptr)
     if (st) {
         if (st->vbl.vblAddr)
             mac_vremove(&st->vbl);
-        fpu_uninstall(&st->ctx);
+        if (st->ctx.installed)
+            fpu_uninstall(&st->ctx);
         st->magic = 0u;
         mac_dispos_ptr(st);
         *(void **)(dce + 20u) = 0;

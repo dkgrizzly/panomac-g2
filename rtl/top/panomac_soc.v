@@ -306,7 +306,11 @@ module panomac_soc #(
         .CACR_out       (cpu_cacr),
         .VBR_out        (cpu_vbr),
         .pmmu_stub_en   (reg_pmmu_stub_en),
-        .pmmu_op        (cpu_pmmu_op)
+        .pmmu_op        (cpu_pmmu_op),
+        .hw_fpu_en      (1'b0),
+        .fpu_busstate   (2'b01),
+        .fpu_bus_nuds   (1'b1),
+        .fpu_bus_nlds   (1'b1)
     );
 
     wire is_iack    = (cpu_fc == 3'b111);

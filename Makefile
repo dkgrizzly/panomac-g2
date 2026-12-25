@@ -55,6 +55,7 @@ PANOMAC_M1_VERILOG := \
         test-ddr2-unit test-l1-cache-unit test-m0-unit \
         boot-g2 test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator test-m1-g2 \
         test-dafb-unit test-blitter-g2-unit test-m2-g2-unit test-m2-g2-verilator test-m2-g2 \
+        test-fpu68040-unit test-fpu68040-cpu test-m5c-g2-verilator test-m5c-g2 \
         tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl slotE-decl \
         test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
@@ -983,6 +984,7 @@ PANOMAC_G2_M1_VERILOG := \
 	rtl/mac/mac_l1_cache.v \
 	rtl/mac/mac_q800_mmu.v \
 	rtl/mac/mac_mmu68040.v \
+	rtl/mac/mac_fpu68040.v \
 	rtl/mac/m68k_ahb_bridge.v \
 	rtl/mac/mac_via1.v \
 	rtl/mac/mac_via2.v \
@@ -1190,10 +1192,41 @@ test-m5b-g2-verilator: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl $(BUI
 
 test-m5b-g2: test-mmu68040-unit test-m5b-g2-verilator
 
+$(BUILD_DIR)/test_fpu040.hex: boot/test_fpu040/test_fpu040.ld boot/test_fpu040/test_fpu040.S | $(BUILD_DIR)
+	$(M68K_CC) -m68040 -Os -ffreestanding -nostdlib -fno-builtin -fno-pic \
+		-Wl,-T,boot/test_fpu040/test_fpu040.ld boot/test_fpu040/test_fpu040.S -o $(BUILD_DIR)/test_fpu040.elf
+	$(M68K_OBJCOPY) -O binary $(BUILD_DIR)/test_fpu040.elf $(BUILD_DIR)/test_fpu040.bin
+	$(PYTHON) -c "d=open('$(BUILD_DIR)/test_fpu040.bin','rb').read(); d+=b'\x00'*(len(d)%2); open('$@','w').write('\n'.join(f'{d[i]<<8|d[i+1]:04x}' for i in range(0,len(d),2))+'\n')"
+
+test-fpu68040-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_fpu68040.vvp \
+		rtl/mac/mac_fpu68040.v sim/tb/tb_mac_fpu68040.v
+	$(VVP) $(BUILD_DIR)/tb_mac_fpu68040.vvp
+
+test-fpu68040-cpu: $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/test_fpu040.hex rtl/mac/mac_fpu68040.v sim/tb/tb_tg68k_fpu68040.v
+	$(IVERILOG) -g2012 -o $(BUILD_DIR)/tb_tg68k_fpu68040.vvp $(BUILD_DIR)/tg68k_kernel.v rtl/mac/mac_fpu68040.v sim/tb/tb_tg68k_fpu68040.v
+	$(VVP) $(BUILD_DIR)/tb_tg68k_fpu68040.vvp
+
+test-m5c-g2-verilator: boot-g2 slotE-decl slotB-decl slotC-decl slotD-decl $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m4.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/ulpi_usb_model.h sim/verilator/tb_panomac_g2_m5c.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m5c
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		-GETH_MODE=0 -GDUAL_HEAD=0 -GHW_MMU=$(HW_MMU) -GHW_FPU=$(HW_FPU) \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m5c \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m5c.cpp
+	$(BUILD_DIR)/obj_g2_m5c/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m4.bin $(BUILD_DIR)/m6_usb_hd.img $(BUILD_DIR)/m5c_g2_640x480.ppm
+
+test-m5c-g2: test-fpu68040-unit test-fpu68040-cpu test-m5c-g2-verilator
+
 BOARD        ?= g2b
 ETH_MODE     ?= SONIC
 DUAL_HEAD    ?= 0
 HW_MMU       ?= 1
+HW_FPU       ?= 1
 DDR2_CLK_MHZ ?= 100
 
 ifeq ($(BOARD),g2c)
@@ -1224,7 +1257,7 @@ panomac-g2-prep: boot-g2 constraints/panomac_g2.ucf
 	@rm -f $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).xst
 	@for f in $(TG68K_VHDL_SRCS); do echo "vhdl work \"../$$f\"" >> $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj; done
 	@for f in $(G2_SYNTH_VERILOG); do echo "verilog work \"../$$f\"" >> $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).prj; done
-	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g2_$(G2_BUILD_TAG).prj -ifmt mixed -ofn panomac_g2_$(G2_BUILD_TAG) -ofmt NGC -p $(G2_PART) -top panomac_g2_top -opt_mode Speed -opt_level 2 -use_new_parser yes -fsm_extract NO -generics {BOOT_INIT_HEX=\"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex\" ETH_MODE=$(G2_ETH_PARAM) DUAL_HEAD=$(DUAL_HEAD) HW_MMU=$(HW_MMU) DDR2_CLK_MHZ=$(DDR2_CLK_MHZ)}\n" > $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).xst
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn panomac_g2_$(G2_BUILD_TAG).prj -ifmt mixed -ofn panomac_g2_$(G2_BUILD_TAG) -ofmt NGC -p $(G2_PART) -top panomac_g2_top -opt_mode Speed -opt_level 2 -use_new_parser yes -fsm_extract NO -generics {BOOT_INIT_HEX=\"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex\" ETH_MODE=$(G2_ETH_PARAM) DUAL_HEAD=$(DUAL_HEAD) HW_MMU=$(HW_MMU) HW_FPU=$(HW_FPU) DDR2_CLK_MHZ=$(DDR2_CLK_MHZ)}\n" > $(BUILD_DIR)/panomac_g2_$(G2_BUILD_TAG).xst
 
 G2_UCF_ARGS := -uc ../constraints/panomac_g2.ucf $(if $(filter 50,$(DDR2_CLK_MHZ)),-uc ../constraints/panomac_g2_d50.ucf,)
 

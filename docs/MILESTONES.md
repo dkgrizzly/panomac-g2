@@ -13,7 +13,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Complete** |
-| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; **M5b HW 68040 MMU (`HW_MMU=1`) Complete**; M5c HW FPU, M5d Clean-Room 68040 Core | **In Progress** |
+| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; **M5b HW 68040 MMU (`HW_MMU=1`) Complete**; **M5c HW 68040 FPU (`HW_FPU=1`) Complete**; M5d Clean-Room 68040 Core | **In Progress** |
 
 ---
 
@@ -101,6 +101,18 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
     - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,375,086 B`, `13,222` FFs (`7%`), `24,654` LUTs (`26%`), `8,415` slices (`36%`), `48` RAMB16 + `4` RAMB8; `clk_25=39.794 ns (25.13 MHz)`, `clk_100=9.886 ns`, `clk_100_90=7.245 ns`, `clk_125=7.928 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=15.856 ns`.
     - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `2,968,030 B`, `13,220` FFs (`10%`), `24,671` LUTs (`38%`), `8,498` slices (`53%`), `48` RAMB16 + `4` RAMB8; `clk_25=39.358 ns (25.41 MHz)`, `clk_100=9.013 ns`, `clk_100_90=5.484 ns`, `clk_125=6.658 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=11.060 ns`.
 
-### M5c–M5d — Remaining Stretch Goals
-1. **M5c — Hardware 68040 FPU Core:** Native IEEE extended-precision pipeline replacing Line-F emulation.
-2. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus.
+### M5c — Hardware 68040 FPU Core (`HW_FPU=1`) — **Complete**
+- Added registered coprocessor bus/regfile handshake (`fpu_exec`/`fpu_done_st`, `hw_fpu_en`, `fpu_bus*`, `fpu_reg*`, `fpu_trap*`, Format `$2` trap EA & PC push, concurrent `FC` mux via `FC_int`) to `rtl/third_party/tg68k/TG68K_Pack.vhd` and `rtl/third_party/tg68k/TG68KdotC_Kernel.vhd`; regenerated `build/tg68k_kernel.v` and tied off `hw_fpu_en=0` on `rtl/top/panomac_soc.v` and `sim/tb/tb_tg68k_040.v`.
+- Implemented clean-room IEEE-754 extended-precision MC68040 FPU (`rtl/mac/mac_fpu68040.v`, `0` extra BRAMs, `8× DSP48A1`): `FP0..FP7`, `FPCR`/`FPSR`/`FPIAR`, aligned/unaligned 16/8-bit bus master, full 68020/68040 EA decoder, `.B/.W/.L/.S/.D/.X` codecs, 3-cycle 64×64->128 multiplier, 33-cycle radix-4 div/sqrt, 5-cycle add/sub/cmp, 4-stage IEEE-754 rounder (`RN`/`RZ`/`RM`/`RP`, subnormals, `S`/`D`/`X` precision, `FSGL*`), 22-entry `FMOVECR`, `FMOVEM.X`/`FMOVEM.L`, `FBcc`/`FDBcc`/`FScc`/`FTRAPcc`/`FNOP`, `FSAVE`/`FRESTORE` (`$0000`/`$4100`/`$4130`), IEEE exception traps, and `$4130` Unimplemented FPSP trap frames.
+- Wired `HW_FPU ?= 1` (`SYS_ID[27]=0x0800_0000`) into `rtl/top/panomac_g2_soc.v`, `rtl/top/panomac_g2_top.v`, `sim/verilator/panomac_g2_sim_top.v`, and `Makefile`; updated `fw/slotD_fpu/fpu_drvr.c` so `HW_FPU=1` preserves Apple's ROM/FPSP Vector 11 instead of installing the software Line-F emulator.
+- **Verification:**
+  - `make test-fpu68040-unit` (`sim/tb/tb_mac_fpu68040.v`): **PASS** (`ops=50 traps=3 fsave=3`, 0 `-Wall` warnings).
+  - `make test-fpu68040-cpu` (`boot/test_fpu040/test_fpu040.S`, `sim/tb/tb_tg68k_fpu68040.v`): **PASS** (`ops=52 traps=2 fsave=3 cyc=1339`).
+  - Regressions & compliance: `test-tg68k-040`, `test-mmu68040-unit`, `test-slotc-vid-unit`, `test-m0-unit`, `test-m2-g2-unit`, `test-m3-g2-unit`, `test-sonic-unit`, `test-fpu-unit`, `check-decl-roms` (37 files), `check-licenses` (145 files), `check-privacy` (207 files): **PASS**.
+  - Verilator M5c (`sim/verilator/tb_panomac_g2_m5c.cpp`, `HW_MMU=1 HW_FPU=1 ETH_MODE=0 DUAL_HEAD=0`, `m6_usb_hd.img`, 165M cycles): **PASS** (`boot_done=1`, `native_hwcfg_fpu=1` with `HwCfgFlags=0xDC00` bit 12 set natively by unpatched `quadra800.rom` at `cyc=79.9M` before Slot `$D` opens, `fpu_ops=22`, `fpu_traps=0`, `fpu_fsave=0`, `cur_TC=0xC000`, `mmu_walks=138,829`, `mmu_faults=0`, `dafb_wr=328,208`, `frames=196`, `nz_px=153,567`, `black_errs=0`, `eth_rst_dropped=0`). Visually verified `m5c_g2_640x480.png`.
+  - Xilinx ISE 14.7 (`HW_MMU=1 HW_FPU=1`, **`Timing errors: 0  Score: 0  (Setup/Max: 0, Hold: 0)`**, `0` DRC errors):
+    - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,698,702 B`, `16,404` FFs (`8%`), `39,393` LUTs (`42%`), `13,032` slices (`56%`), `48` RAMB16 + `4` RAMB8, `42` DSP48A1s (`23%`); `clk_25=38.846 ns (25.74 MHz)`, `clk_100=9.130 ns`, `clk_100_90=7.557 ns`, `clk_125=7.642 ns`, `clk_50=11.604 ns`, `ulpi_clk0_raw=15.537 ns`.
+    - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `3,046,410 B`, `16,391` FFs (`12%`), `39,362` LUTs (`62%`), `12,969` slices (`81%`), `48` RAMB16 + `4` RAMB8, `42` DSP48A1s (`23%`); `clk_25=35.816 ns (27.92 MHz)`, `clk_100=9.341 ns`, `clk_100_90=5.465 ns`, `clk_125=6.914 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=12.459 ns`.
+
+### M5d — Remaining Stretch Goal
+1. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus (reusing `mac_mmu68040` and `mac_fpu68040`).

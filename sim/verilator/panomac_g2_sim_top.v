@@ -9,7 +9,8 @@ module panomac_g2_sim_top #(
     parameter integer MEM_ADDR_W    = 27,
     parameter integer DUAL_HEAD     = 0,
     parameter integer ETH_MODE      = 0,
-    parameter integer HW_MMU        = 1
+    parameter integer HW_MMU        = 1,
+    parameter integer HW_FPU        = 1
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -160,6 +161,9 @@ module panomac_g2_sim_top #(
     output wire                  dbg_sonic_irq,
     output wire                  dbg_eth_irq,
     output wire                  dbg_fpu_busy,
+    output wire [31:0]           dbg_fpu_ops,
+    output wire [31:0]           dbg_fpu_traps,
+    output wire [31:0]           dbg_fpu_fsave,
     output wire [31:0]           dbg_urp_040,
     output wire [31:0]           dbg_srp_040,
     output wire [31:0]           dbg_itt0_040,
@@ -180,7 +184,8 @@ module panomac_g2_sim_top #(
         .MEM_ADDR_W    (MEM_ADDR_W),
         .DUAL_HEAD     (DUAL_HEAD),
         .ETH_MODE      (ETH_MODE),
-        .HW_MMU        (HW_MMU)
+        .HW_MMU        (HW_MMU),
+        .HW_FPU        (HW_FPU)
     ) u_soc (
         .clk_50            (clk_50),
         .rst_n             (rst_n),
@@ -323,6 +328,9 @@ module panomac_g2_sim_top #(
         .dbg_sonic_irq     (dbg_sonic_irq),
         .dbg_eth_irq       (dbg_eth_irq),
         .dbg_fpu_busy      (dbg_fpu_busy),
+        .dbg_fpu_ops       (dbg_fpu_ops),
+        .dbg_fpu_traps     (dbg_fpu_traps),
+        .dbg_fpu_fsave     (dbg_fpu_fsave),
         .dbg_urp_040       (dbg_urp_040),
         .dbg_srp_040       (dbg_srp_040),
         .dbg_itt0_040      (dbg_itt0_040),

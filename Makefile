@@ -54,6 +54,7 @@ PANOMAC_M1_VERILOG := \
 .PHONY: help check-rom check-licenses check-privacy check-decl-roms test-smoke smoke-g1-bit tg68k-xst-check \
         test-ddr2-unit test-l1-cache-unit test-m0-unit \
         boot-g2 test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator test-m1-g2 \
+        test-dafb-unit test-blitter-g2-unit test-m2-g2-unit test-m2-g2-verilator test-m2-g2 \
         tg68k-verilog boot-rom slot9-decl slotA-decl slotC-decl slotD-decl \
         test-m1-unit test-m2-unit test-m3-unit test-lpddr-unit test-m4-unit test-m5-unit test-m6-unit test-m7-unit test-m8-unit test-blitter-unit test-fpu-math \
         test-m1-verilator test-m2-verilator test-m3-verilator test-m4-verilator test-m5-verilator test-m6-verilator test-m7-verilator test-m8-verilator test-blitter-verilator \
@@ -911,6 +912,9 @@ PANOMAC_G2_M1_VERILOG := \
 	rtl/mac/mac_via2.v \
 	rtl/mac/mac_rtc_pram.v \
 	rtl/mac/mac_q800_io_stubs.v \
+	rtl/video/mac_dafb_video.v \
+	rtl/video/dvi_ch7301_tx.v \
+	rtl/video/mac_blitter.v \
 	rtl/audio/mac_asc.v \
 	rtl/periph/gpio_ctrl.v \
 	rtl/periph/uart_dbg.v \
@@ -960,6 +964,36 @@ test-m1-g2-verilator: boot-g2 $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_
 	$(BUILD_DIR)/obj_g2_m1/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash.bin
 
 test-m1-g2: test-tg68k-040 test-m1-g2-unit test-m1-g2-verilator
+
+$(BUILD_DIR)/q800_sim_flash_m2.bin: $(QUADRA_ROM) $(BUILD_DIR)/slotC_decl.bin tools/mk_sim_flash_g2.py | $(BUILD_DIR)
+	$(PYTHON) tools/check_rom.py $(QUADRA_ROM)
+	$(PYTHON) tools/mk_sim_flash_g2.py $(QUADRA_ROM) --slotC $(BUILD_DIR)/slotC_decl.bin -o $@
+
+test-dafb-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_dafb_video.vvp \
+		rtl/video/mac_dafb_video.v rtl/video/dvi_ch7301_tx.v sim/tb/tb_mac_dafb_video.v
+	$(VVP) $(BUILD_DIR)/tb_mac_dafb_video.vvp
+
+test-blitter-g2-unit: | $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_mac_blitter_g2.vvp \
+		rtl/video/mac_blitter.v sim/tb/tb_mac_blitter_g2.v
+	$(VVP) $(BUILD_DIR)/tb_mac_blitter_g2.vvp
+
+test-m2-g2-unit: test-dafb-unit test-blitter-g2-unit
+
+test-m2-g2-verilator: boot-g2 slotC-decl $(BUILD_DIR)/tg68k_kernel.v $(BUILD_DIR)/q800_sim_flash_m2.bin sim/verilator/panomac_g2_sim_top.v sim/verilator/tb_panomac_g2_m2.cpp $(PANOMAC_G2_M1_VERILOG)
+	@mkdir -p $(BUILD_DIR)/obj_g2_m2
+	$(VERILATOR) --cc --exe --build -j 4 -CFLAGS "-O3" \
+		-Wno-WIDTH -Wno-UNUSED -Wno-UNDRIVEN -Wno-LATCH -Wno-COMBDLY -Wno-BLKSEQ -Wno-UNOPTFLAT \
+		-Wno-UNSIGNED -Wno-PINCONNECTEMPTY -Wno-CASEINCOMPLETE -Wno-DECLFILENAME \
+		-DSIMULATION \
+		-GBOOT_INIT_HEX='"$(CURDIR)/$(BUILD_DIR)/boot_g2.hex"' \
+		--top-module panomac_g2_sim_top -Mdir $(BUILD_DIR)/obj_g2_m2 \
+		sim/verilator/panomac_g2_sim_top.v $(BUILD_DIR)/tg68k_kernel.v $(PANOMAC_G2_M1_VERILOG) \
+		sim/verilator/tb_panomac_g2_m2.cpp
+	$(BUILD_DIR)/obj_g2_m2/Vpanomac_g2_sim_top $(BUILD_DIR)/q800_sim_flash_m2.bin $(BUILD_DIR)/m2_g2_640x480.ppm
+
+test-m2-g2: test-m2-g2-unit test-m2-g2-verilator
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

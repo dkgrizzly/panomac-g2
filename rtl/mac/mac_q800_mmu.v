@@ -21,6 +21,8 @@ module mac_q800_mmu #(
     input  wire                  rom_overlay,
     input  wire                  rom_wp,
     input  wire                  cache_en,
+    input  wire                  mmu_en,
+    input  wire                  mmu_32bit,
     input  wire [5:0]            slot_en,       // [0]=$9, [1]=$A, [2]=$B, [3]=$C, [4]=$D, [5]=$E
     input  wire [11:0]           rd_page,       // 32 KB page index across 46 MB RAMDisk (0..1471)
     input  wire                  rd_active,     // PanoRAM/ROMDisk active flag
@@ -73,6 +75,8 @@ module mac_q800_mmu #(
     wire [19:0] decl_off_E = {4'h8, cpu_addr[15:0]};
 
     wire is_slot_decl = (cpu_addr[23:16] == 8'hFF);
+    wire mode_24bit   = mmu_en && !mmu_32bit && !boot_overlay;
+    wire [23:0] a24   = cpu_addr[23:0];
 
     always @(*) begin
         sel_boot_rom   = 1'b0;
@@ -109,14 +113,14 @@ module mac_q800_mmu #(
         if (cpu_fc == 3'b111) begin
             sel_openbus = 1'b1;
         // 2. Boot ROM / SRAM / Board Control Region ($F000_0000 - $F001_FFFF)
-        end else if (is_f0 && cpu_addr[23:16] == 8'h00) begin
+        end else if (is_f0 && !mode_24bit && cpu_addr[23:16] == 8'h00) begin
             if (cpu_addr[15:12] == 4'h0)
                 sel_boot_rom = 1'b1;
             else if (cpu_addr[15:11] == 5'b0010_0)
                 sel_boot_sram = 1'b1; // $F000_2000 - $F000_27FF (2 KB)
             else
                 sel_openbus = 1'b1;
-        end else if (is_f0 && cpu_addr[23:16] == 8'h01) begin
+        end else if (is_f0 && !mode_24bit && cpu_addr[23:16] == 8'h01) begin
             case (cpu_addr[15:12])
                 4'h0:    sel_sys_ctrl  = 1'b1;
                 4'h1:    sel_gpio_uart = 1'b1;
@@ -124,6 +128,149 @@ module mac_q800_mmu #(
                 4'h3:    sel_clk_i2c   = 1'b1;
                 default: sel_openbus   = 1'b1;
             endcase
+        // 2b. 24-bit Logical Mode (Quadra 800 _SwapMMUMode(0), MMU32Bit=0)
+        end else if (mode_24bit) begin
+            if (!a24[23]) begin
+                // $00_0000 - $7F_FFFF: 8 MB System RAM (or ROM overlay at $00_0000 - $0F_FFFF)
+                if (rom_overlay && a24[22:20] == 3'd0) begin
+                    sel_ddr2       = 1'b1;
+                    ddr2_addr      = 27'h400_0000 + {7'd0, a24[19:0]};
+                    ddr2_cacheable = cache_en;
+                    ddr2_is_wp     = rom_wp;
+                end else begin
+                    sel_ddr2       = 1'b1;
+                    ddr2_addr      = {4'd0, a24[22:0]};
+                    ddr2_cacheable = cache_en;
+                    ddr2_is_wp     = 1'b0;
+                end
+            end else if (a24[23:20] == 4'h8) begin
+                // $80_0000 - $8F_FFFF: 1 MB Quadra 800 ROM
+                sel_ddr2       = 1'b1;
+                ddr2_addr      = 27'h400_0000 + {7'd0, a24[19:0]};
+                ddr2_cacheable = cache_en;
+                ddr2_is_wp     = rom_wp;
+            end else if (a24[23:20] == 4'h9) begin
+                // $90_0000 - $9F_FFFF: Slot $9 DAFB 1 MB VRAM window
+                sel_ddr2       = 1'b1;
+                ddr2_addr      = 27'h4A0_0000 + {7'd0, a24[19:0]};
+                ddr2_cacheable = 1'b0;
+                ddr2_is_wp     = 1'b0;
+            end else if (a24[23:20] >= 4'hA && a24[23:20] <= 4'hE) begin
+                case (a24[23:20])
+                    4'hA: begin
+                        if (slot_en[1]) begin
+                            if (a24[19:16] == 4'hF) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_A};
+                                ddr2_cacheable = cache_en;
+                                ddr2_is_wp     = rom_wp;
+                            end else begin
+                                sel_openbus = 1'b1;
+                            end
+                        end else begin
+                            sel_berr = 1'b1;
+                        end
+                    end
+                    4'hB: begin
+                        if (slot_en[2]) begin
+                            if (a24[19:16] == 4'hF) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_B};
+                                ddr2_cacheable = cache_en;
+                                ddr2_is_wp     = rom_wp;
+                            end else if (a24[19:16] == 4'h0) begin
+                                sel_slotB_enet = 1'b1;
+                            end else begin
+                                sel_openbus = 1'b1;
+                            end
+                        end else begin
+                            sel_berr = 1'b1;
+                        end
+                    end
+                    4'hC: begin
+                        if (slot_en[3]) begin
+                            if (a24[19:16] == 4'hF) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_C};
+                                ddr2_cacheable = cache_en;
+                                ddr2_is_wp     = rom_wp;
+                            end else if (a24[19:16] == 4'h0) begin
+                                sel_slotC_mmio = 1'b1;
+                            end else if (DUAL_HEAD != 0) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h4E0_0000 + {7'd0, a24[19:0]};
+                                ddr2_cacheable = 1'b0;
+                                ddr2_is_wp     = 1'b0;
+                            end else begin
+                                sel_openbus = 1'b1;
+                            end
+                        end else begin
+                            sel_berr = 1'b1;
+                        end
+                    end
+                    4'hD: begin
+                        if (slot_en[4]) begin
+                            if (a24[19:16] == 4'hF) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_D};
+                                ddr2_cacheable = cache_en;
+                                ddr2_is_wp     = rom_wp;
+                            end else if (a24[19:16] == 4'h0) begin
+                                sel_slotD_fpu = 1'b1;
+                            end else begin
+                                sel_openbus = 1'b1;
+                            end
+                        end else begin
+                            sel_berr = 1'b1;
+                        end
+                    end
+                    4'hE: begin
+                        if (slot_en[5]) begin
+                            if (a24[19:16] == 4'hF) begin
+                                sel_ddr2       = 1'b1;
+                                ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_E};
+                                ddr2_cacheable = cache_en;
+                                ddr2_is_wp     = rom_wp;
+                            end else if (a24[19:16] == 4'h0) begin
+                                sel_slotE_usb = 1'b1;
+                            end else begin
+                                sel_openbus = 1'b1;
+                            end
+                        end else begin
+                            sel_berr = 1'b1;
+                        end
+                    end
+                    default: sel_berr = 1'b1;
+                endcase
+            end else begin
+                // $F0_0000 - $FF_FFFF: Quadra 800 Motherboard I/O + $FF_xxxx PanoMac control
+                if (a24[19:16] == 4'hF) begin
+                    if (a24[15] == 1'b0) begin
+                        sel_board_ctrl = 1'b1;
+                    end else if (rd_active) begin
+                        sel_ddr2       = 1'b1;
+                        ddr2_addr      = 27'h520_0000 + {rd_page, a24[14:0]};
+                        ddr2_cacheable = 1'b0;
+                        ddr2_is_wp     = 1'b0;
+                    end else begin
+                        sel_openbus = 1'b1;
+                    end
+                end else begin
+                    case (a24[16:12])
+                        5'h00, 5'h01: sel_via1     = 1'b1;
+                        5'h02, 5'h03: sel_via2     = 1'b1;
+                        5'h08, 5'h09: sel_eth_prom = 1'b1;
+                        5'h0A, 5'h0B: sel_sonic    = 1'b1;
+                        5'h0C, 5'h0D: sel_scc      = 1'b1;
+                        5'h0E:        sel_djmemc   = 1'b1;
+                        5'h10, 5'h11: sel_esp      = 1'b1;
+                        5'h14, 5'h15: sel_asc      = 1'b1;
+                        5'h18, 5'h19: sel_iosb     = 1'b1;
+                        5'h1E, 5'h1F: sel_swim2    = 1'b1;
+                        default:      sel_openbus  = 1'b1;
+                    endcase
+                end
+            end
         // 3. Boot Vector Overlay ($0000_0000 - $0000_0FFF)
         end else if (boot_overlay && cpu_addr[31:12] == 20'd0) begin
             sel_boot_rom = 1'b1;
@@ -201,7 +348,7 @@ module mac_q800_mmu #(
                             sel_ddr2       = 1'b1;
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_A};
                             ddr2_cacheable = cache_en;
-                            ddr2_is_wp     = 1'b1;
+                            ddr2_is_wp     = rom_wp;
                         end else begin
                             sel_openbus = 1'b1;
                         end
@@ -215,7 +362,7 @@ module mac_q800_mmu #(
                             sel_ddr2       = 1'b1;
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_B};
                             ddr2_cacheable = cache_en;
-                            ddr2_is_wp     = 1'b1;
+                            ddr2_is_wp     = rom_wp;
                         end else begin
                             sel_slotB_enet = 1'b1;
                         end
@@ -229,7 +376,7 @@ module mac_q800_mmu #(
                             sel_ddr2       = 1'b1;
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_C};
                             ddr2_cacheable = cache_en;
-                            ddr2_is_wp     = 1'b1;
+                            ddr2_is_wp     = rom_wp;
                         end else if (cpu_addr[23:16] == 8'h00) begin
                             sel_slotC_mmio = 1'b1;
                         end else if (DUAL_HEAD != 0 && cpu_addr[23:22] == 2'b01) begin
@@ -250,7 +397,7 @@ module mac_q800_mmu #(
                             sel_ddr2       = 1'b1;
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_D};
                             ddr2_cacheable = cache_en;
-                            ddr2_is_wp     = 1'b1;
+                            ddr2_is_wp     = rom_wp;
                         end else begin
                             sel_slotD_fpu = 1'b1;
                         end
@@ -264,7 +411,7 @@ module mac_q800_mmu #(
                             sel_ddr2       = 1'b1;
                             ddr2_addr      = 27'h410_0000 + {7'd0, decl_off_E};
                             ddr2_cacheable = cache_en;
-                            ddr2_is_wp     = 1'b1;
+                            ddr2_is_wp     = rom_wp;
                         end else begin
                             sel_slotE_usb = 1'b1;
                         end

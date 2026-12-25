@@ -10,7 +10,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | :--- | :--- | :--- |
 | **M0** | Fork, G2 Architecture Docs, Board RTL/UCF, `128 MB` DDR2 (`50/100 MHz`) & `64 KB` 32-bit L1 Cache | **Complete** |
 | **M1** | `TG68K.C` 68040 ISA, 68040 MMU Stub, Q800 `VIA1`/`VIA2`/`SCC`/`ESP`/`SWIM2` & `quadra800.rom` Verilator Boot | **Complete** |
-| **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Planned** |
+| **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Planned** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Planned** |
 | **M5** | Stretch Goals: Pipelined Clean-Room 68040 Core, HW Table-Walking MMU, HW FPU & `DUAL_HEAD=1` Extended Desktop | **Stretch Goal** |
@@ -39,9 +39,15 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
   - Observed Quadra 800 NuBus slot scan order: **`$E -> $D -> $C -> $B -> $A`** (descending; `$F9` DAFB is handled separately before standard BERR scan). `.ENET` stays cleanly in **Slot `$B`** with no conflict against `$9` (DAFB) or `$E` (`.PanoUSB`).
 
 ## M2 — `DAFB` Video, Mirror Dual-Head & Slot `$C` `.PanoQD` Blitter
-- Implement Quadra 800 `DAFB` (`$F900_0000` / `$F980_0000`) with existing display modes (`512x384` doubled, `640x480`, `800x600`, `1024x768`, `1-24 bpp`), feeding `DVI0` and mirrored `DVI1` (`DUAL_HEAD=0`).
-- Upgrade `mac_blitter.v` and `.PanoQD` to `27-bit` DDR2 addressing targeting DAFB VRAM (and Slot `$C` video when `DUAL_HEAD=1`).
-- **Verification:** `quadra800.rom` initializes `DAFB`, renders Happy Mac and blinking floppy icon cleanly to `DVI0` PPM captures in Verilator.
+- Implemented Quadra 800 `DAFB` (`$F900_0000` 4 MB VRAM / `$F980_0000` regs) in `rtl/video/mac_dafb_video.v` supporting `512x384` doubled, `640x480`, `800x600`, and `1024x768` (`1/2/4/8/16/24 bpp`, AC842 256×24 CLUT, active-low + extended monitor sense, 32-bit longword `rowbytes` stride, solid black outside `vid_de`, Slot `$C` 16×16 HW cursor overlay, 27-bit DDR2 `BL=4` scanline DMA), feeding `DVI0` and mirrored `DVI1` (`DUAL_HEAD=0`).
+- Routed DAFB VBL IRQ to `VIA2` Port A bit 6 (Slot `$0`, fixing `dsBadSlotInt` `0x0033`).
+- Added 24-bit/32-bit MMU mode switching to `mac_q800_mmu.v` and `panomac_g2_soc.v` (snooping `MMU32Bit` at `0x0CB2`), plus ESP DMA Select opcodes (`0xC1`/`0xC2`/`0xC3`) in `mac_q800_io_stubs.v`.
+- Upgraded `mac_blitter.v` (`MEM_ADDR_W=27`, `L1_IDX_W=11`, `status[24]=1`) and Slot `$C` `.PanoQD` (`fw/slotC_qd/qd_accel.c` 24/32-bit DAFB/ROM/RAM translation), packed into `build/q800_sim_flash_m2.bin` via `mk_sim_flash_g2.py --slotC`.
+- **Verification:**
+  - `make test-dafb-unit` (`tb_mac_dafb_video`): PASS, 0 warnings (`bursts=151205`, sense `0..3`, VBL IRQ, `1/4/8/16/24 bpp`, multi-row `line_buf1` stride, `black_errs=0`, `mirror_errs=0`).
+  - `make test-blitter-g2-unit` (`tb_mac_blitter_g2`): PASS, 0 warnings (27-bit VRAM/RAM, `FILL`/`BLIT`/`EXPAND`/`SCALE`/`YUV2RGB`, `inv_pulses=6`, `inv[10]=1`).
+  - `make slotC-decl check-decl-roms`: PASS (`20880 bytes`, `dir_rel=0xFFAE84`, `fhCRC=0x8B371396`, 35 Decl ROM files verified).
+  - `make test-m2-g2-verilator` (`tb_panomac_g2_m2`): unpatched `quadra800.rom` boots cleanly to the 8bpp `640x480` rounded-corner desktop stipple with arrow cursor and centered blinking `?` floppy icon (`boot_done=1`, `slotc_uart_ok=1`, `slotc_probe=1`, `SYS_SCRATCH=0x504D4331` `'PMC1'`, `CPUFlag=4`, `BoxFlag=0x18`, `MemTop=0x04000000`, `RomBase=0x40800000`, `Ticks=1902`, `V1_irqs=2673`, `V2_irqs=36`, `DAFB depth=3`, `frames=197`, `mirror_errs=0`, `black_errs=0`, `eth_rst_dropped=0`, `center_non_stipple=508`/`511` blinking `?`).
 
 ## M3 — `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, KVM & `EASC`/`WM8750`
 - Relocate `.PanoUSB` to Slot `$E`, add DDR2 `BL=4` DMA to `ulpi_usb_host.v`, support `46 MB` PanoRAM (NuBus SuperSlot + paged window) and DDC2 UART KVM, and implement `EASC`/`ASC` audio driving `WM8750`.

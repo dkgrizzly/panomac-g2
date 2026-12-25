@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PanoMac G2 Quadra 800 Motherboard I/O Stubs (M1)
 // Covers djMEMC ($50F0_E000), IOSB ($50F1_8000), SONIC PROM ($50F0_8000) & stub ($50F0_A000),
-// Z8530 SCC ($50F0_C000, $50F0_C020 stride), NCR 53C96 ESP ($50F1_0000), SWIM2 ($50F1_E000),
-// and DAFB M1 register/sense/VBL stub ($F980_0000) prior to full M2 scanout.
+// Z8530 SCC ($50F0_C000, $50F0_C020 stride), NCR 53C96 ESP ($50F1_0000), and SWIM2 ($50F1_E000).
+// DAFB ($F980_0000) is implemented in rtl/video/mac_dafb_video.v.
 
 `timescale 1ns / 1ps
 
@@ -22,7 +22,6 @@ module mac_q800_io_stubs #(
     input  wire        sel_scc,
     input  wire        sel_esp,
     input  wire        sel_swim2,
-    input  wire        sel_dafb,
     input  wire [23:0] addr,
     input  wire        we_hi,
     input  wire        we_lo,
@@ -31,17 +30,8 @@ module mac_q800_io_stubs #(
     output reg  [15:0] rdata,
 
     // Station MAC address (from G2 factory flash / fallback 02:50:4D:00:00:02)
-    input  wire [47:0] mac_addr,
-    // Monitor sense for DAFB (3'b110 = Apple 13" 640x480)
-    input  wire [2:0]  mon_sense,
-    // Active-high VBL interrupt from DAFB stub (wired active-low to VIA2 slot $9)
-    output wire        dafb_vbl_irq
+    input  wire [47:0] mac_addr
 );
-
-    // 60.15 Hz VBL tick for DAFB
-    localparam [19:0] VBL_CYCS = (SIM_FAST_TICK != 0) ? 20'd16000 :
-                                 (CPU_CLK_MHZ >= 48)  ? 20'd831255 :
-                                 (CPU_CLK_MHZ >= 38)  ? 20'd665004 : 20'd415627;
 
     // 1. djMEMC ($50F0_E000): 16 x 32-bit R/W registers
     reg [31:0] djmemc_regs [0:15];
@@ -67,20 +57,12 @@ module mac_q800_io_stubs #(
     // 6. SONIC safe stub ($50F0_A000, 64 x 16-bit regs; silicon rev at reg 0x28 = 0x0004)
     reg [15:0] sonic_cr = 16'h0002; // RST=1 initially
 
-    // 7. DAFB M1 stub ($F980_0000: control/LUT regs + sense + 60.15 Hz VBL)
-    reg [31:0] dafb_regs [0:31];
-    reg [19:0] vbl_cnt = 20'd0;
-    reg        vbl_irq = 1'b0;
-    assign dafb_vbl_irq = vbl_irq;
-
     integer k;
     initial begin
         for (k = 0; k < 16; k = k + 1) begin
             djmemc_regs[k] = 32'd0;
             esp_regs[k]    = 8'd0;
         end
-        for (k = 0; k < 32; k = k + 1)
-            dafb_regs[k] = 32'd0;
     end
 
     // Bit-reverse helper for Apple Ethernet PROM (MSB/LSB convention in SONIC PROM)
@@ -110,10 +92,8 @@ module mac_q800_io_stubs #(
     wire [7:0]  wr_byte       = we_hi ? wdata[15:8] : wdata[7:0];
     wire [3:0]  esp_reg       = addr[7:4]; // 16-byte stride on Quadra 800 ESP
     wire [5:0]  sonic_reg     = addr[7:2];
-    wire [4:0]  dafb_idx      = addr[6:2];
     wire [31:0] djmemc_rd_cur = djmemc_regs[addr[5:2]];
     wire [7:0]  esp_rd_cur    = esp_regs[esp_reg];
-    wire [31:0] dafb_rd_cur   = dafb_regs[dafb_idx];
 
     reg [15:0] rd_word;
     reg [7:0]  rd_byte;
@@ -173,15 +153,6 @@ module mac_q800_io_stubs #(
             rd_word = {rd_byte, rd_byte};
         end else if (sel_swim2) begin
             rd_word = {3'b000, swim_mode, 3'b000, swim_mode};
-        end else if (sel_dafb) begin
-            if (addr[11:0] == 12'h01C || addr[11:0] == 12'h01E) begin
-                // Monitor sense register (Q800 DAFB +0x1C)
-                rd_word = addr[1] ? {13'd0, mon_sense} : 16'd0;
-            end else if (addr[11:0] == 12'h104 || addr[11:0] == 12'h106) begin
-                rd_word = addr[1] ? {15'd0, vbl_irq} : 16'd0;
-            end else begin
-                rd_word = addr[1] ? dafb_rd_cur[15:0] : dafb_rd_cur[31:16];
-            end
         end
     end
 
@@ -198,19 +169,10 @@ module mac_q800_io_stubs #(
             esp_int    <= 8'h00;
             swim_mode  <= 5'd0;
             sonic_cr   <= 16'h0002;
-            vbl_cnt    <= 20'd0;
-            vbl_irq    <= 1'b0;
             req_ack    <= 1'b0;
             rdata      <= 16'd0;
         end else begin
             req_ack <= 1'b0;
-
-            if (vbl_cnt == (VBL_CYCS - 20'd1)) begin
-                vbl_cnt <= 20'd0;
-                vbl_irq <= 1'b1;
-            end else begin
-                vbl_cnt <= vbl_cnt + 20'd1;
-            end
 
             if (req_valid && !req_ack) begin
                 req_ack <= 1'b1;
@@ -283,7 +245,7 @@ module mac_q800_io_stubs #(
                         esp_regs[esp_reg] <= wr_byte;
                         if (esp_reg == 4'h3) begin
                             case (wr_byte)
-                                8'h41, 8'h42, 8'h43: begin
+                                8'h41, 8'h42, 8'h43, 8'hC1, 8'hC2, 8'hC3: begin
                                     esp_stat <= 8'h80; // IRQ
                                     esp_int  <= 8'h20; // Disconnect / selection timeout
                                 end
@@ -300,17 +262,6 @@ module mac_q800_io_stubs #(
                         end
                     end else if (sel_swim2) begin
                         swim_mode <= wr_byte[4:0];
-                    end else if (sel_dafb) begin
-                        if (addr[11:0] == 12'h104 || addr[11:0] == 12'h106 ||
-                            addr[11:0] == 12'h108 || addr[11:0] == 12'h10A) begin
-                            vbl_irq <= 1'b0;
-                        end else if (addr[1]) begin
-                            if (we_hi) dafb_regs[dafb_idx][15:8] <= wdata[15:8];
-                            if (we_lo) dafb_regs[dafb_idx][7:0]  <= wdata[7:0];
-                        end else begin
-                            if (we_hi) dafb_regs[dafb_idx][31:24] <= wdata[15:8];
-                            if (we_lo) dafb_regs[dafb_idx][23:16] <= wdata[7:0];
-                        end
                     end
                 end
             end

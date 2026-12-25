@@ -312,11 +312,62 @@ static int qd_translate_span(uint32_t log_addr, uint32_t span_bytes,
     uint32_t vram_32k   = (blt_status >> 12) & 0x1Fu;
     uint8_t  mmu_active = (uint8_t)((blt_status >> 17) & 1u);
     uint8_t  mmu_32bit  = (uint8_t)((blt_status >> 18) & 1u);
+    uint8_t  is_g2      = (uint8_t)((blt_status >> 24) & 1u);
     uint32_t vram_bytes = vram_32k << 15;
     uint32_t a          = mmu_32bit ? log_addr : (log_addr & 0x00FFFFFFu);
 
     if (span_bytes == 0u)
         return 0;
+
+    if (is_g2) {
+        /* PanoMac G2 Quadra 800 128 MB DDR2 memory map */
+        if ((log_addr >> 24) == 0xF9u) {
+            uint32_t lo24 = log_addr & 0x00FFFFFFu;
+            if ((lo24 + span_bytes) <= 0x00400000u) {
+                *phys_out = 0x04A00000u + lo24; /* DAFB 4 MB VRAM */
+                return 1;
+            }
+            return 0;
+        }
+        if ((log_addr >> 24) == (0xF0u | (uint32_t)slot)) {
+            uint32_t lo24 = log_addr & 0x00FFFFFFu;
+            if (lo24 >= 0x00400000u && (lo24 + span_bytes) <= 0x00800000u) {
+                *phys_out = 0x04E00000u + (lo24 - 0x00400000u); /* Slot $C 4 MB VRAM */
+                return 1;
+            }
+            return 0;
+        }
+        if ((log_addr >> 24) >= 0xF9u && (log_addr >> 24) <= 0xFEu)
+            return 0;
+        if (!mmu_32bit && (a >> 20) == 0x009u) {
+            uint32_t lo20 = a & 0x000FFFFFu;
+            if ((lo20 + span_bytes) <= 0x00100000u) {
+                *phys_out = 0x04A00000u + lo20; /* 24-bit DAFB VRAM */
+                return 1;
+            }
+            return 0;
+        }
+        if (!is_write &&
+            (((log_addr >> 24) == 0x40u && (log_addr & 0x00FFFFFFu) >= 0x00800000u) ||
+             (!mmu_32bit && (a >> 20) == 0x008u))) {
+            uint32_t roff = log_addr & 0x000FFFFFu;
+            if ((roff + span_bytes) <= 0x00100000u) {
+                *phys_out = 0x04000000u + roff; /* Quadra 800 1 MB ROM */
+                return 1;
+            }
+            return 0;
+        }
+        if (mmu_32bit) {
+            if ((log_addr + span_bytes) <= 0x04000000u) {
+                *phys_out = log_addr; /* 64 MB contiguous System RAM */
+                return 1;
+            }
+        } else if ((a + span_bytes) <= 0x00800000u) {
+            *phys_out = a; /* 24-bit 8 MB System RAM */
+            return 1;
+        }
+        return 0;
+    }
 
     /* 32-bit Slot $C VRAM ($Fs00_8000..$Fs10_7FFF), even when MMU32Bit=0 (baseAddr32) */
     if ((log_addr >> 24) == (0xF0u | (uint32_t)slot)) {
@@ -663,6 +714,8 @@ static int qd_bits_depth_safe(uint32_t base, uint8_t dlog2, uint32_t blt_stat, u
 
 static int qd_is_screen_phys(uint32_t phys, uint32_t blt_stat)
 {
+    if (blt_stat & (1u << 24))
+        return (phys >= 0x04A00000u && phys < 0x05200000u);
     uint32_t vram_bytes = ((blt_stat >> 12) & 0x1Fu) << 15;
     return (phys < vram_bytes) || (phys >= 0x01F00000u && phys < 0x02000000u);
 }

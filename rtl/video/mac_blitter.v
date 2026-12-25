@@ -10,7 +10,10 @@
 
 `timescale 1ns / 1ps
 
-module mac_blitter (
+module mac_blitter #(
+    parameter integer MEM_ADDR_W = 25,
+    parameter integer L1_IDX_W   = 10
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -35,14 +38,14 @@ module mac_blitter (
     output wire        wcb_drain_req,
     input  wire        wcb_busy,
     output reg         inv_valid,
-    output reg  [9:0]  inv_index,
+    output reg  [L1_IDX_W-1:0] inv_index,
     input  wire        inv_busy,
 
-    // LPDDR BL=4 Burst DMA Master (clk_25)
+    // LPDDR / DDR2 BL=4 Burst DMA Master
     output reg         dma_req,
     output reg         dma_we,
     output wire        dma_burst,
-    output reg  [24:2] dma_addr,
+    output reg  [MEM_ADDR_W-1:2] dma_addr,
     output reg  [31:0] dma_wdata0,
     output reg  [31:0] dma_wdata1,
     output reg  [31:0] dma_wdata2,
@@ -102,8 +105,8 @@ module mac_blitter (
     reg [31:0] src_buf_q = 32'd0;
 
     // Control / Command Registers
-    reg [24:2] reg_dst_addr   = 23'd0;
-    reg [24:2] reg_src_addr   = 23'd0;
+    reg [MEM_ADDR_W-1:2] reg_dst_addr   = {(MEM_ADDR_W-2){1'b0}};
+    reg [MEM_ADDR_W-1:2] reg_src_addr   = {(MEM_ADDR_W-2){1'b0}};
     reg [15:2] reg_dst_stride = 14'd0;
     reg [15:2] reg_src_stride = 14'd0;
     reg [10:0] reg_rows       = 11'd0;
@@ -141,10 +144,10 @@ module mac_blitter (
 
     // Blitter FSM & Row/Burst Working State
     reg [4:0]  state          = ST_IDLE;
-    reg [24:2] cur_dst_addr   = 23'd0;
-    reg [24:2] cur_src_addr   = 23'd0;
-    reg [24:4] cur_dst_line   = 21'd0;
-    reg [24:4] src_line       = 21'd0;
+    reg [MEM_ADDR_W-1:2] cur_dst_addr   = {(MEM_ADDR_W-2){1'b0}};
+    reg [MEM_ADDR_W-1:2] cur_src_addr   = {(MEM_ADDR_W-2){1'b0}};
+    reg [MEM_ADDR_W-1:4] cur_dst_line   = {(MEM_ADDR_W-4){1'b0}};
+    reg [MEM_ADDR_W-1:4] src_line       = {(MEM_ADDR_W-4){1'b0}};
     reg [10:0] rows_rem       = 11'd0;
     reg [2:0]  cur_pat_y      = 3'd0;
     reg [9:0]  dst_widx       = 10'd0;
@@ -166,7 +169,7 @@ module mac_blitter (
     reg [2:0]  arith_step          = 3'd0;
     reg [25:0] scale_y_acc         = 26'd0;
     reg [25:0] scale_x_acc         = 26'd0;
-    reg [24:2] cached_src_row_addr = 23'd0;
+    reg [MEM_ADDR_W-1:2] cached_src_row_addr = {(MEM_ADDR_W-2){1'b0}};
     reg        cached_src_valid    = 1'b0;
     reg [31:0] scale_word_acc      = 32'd0;
     reg [1:0]  pix_sub             = 2'd0;
@@ -188,7 +191,9 @@ module mac_blitter (
     assign wcb_drain_req = (state == ST_DRAIN_WCB);
 
     wire [31:0] status_word = {
-        11'd0,
+        7'd0,
+        (MEM_ADDR_W >= 27) ? 1'b1 : 1'b0,
+        3'd0,
         rbv_depth,
         mmu_32bit,
         mmu_active,
@@ -202,7 +207,8 @@ module mac_blitter (
     // Scale row & column address calculation (1x MULT18X18SIO for Y*stride)
     (* mult_style = "block" *)
     wire [23:0] scale_row_off = scale_y_acc[25:16] * reg_src_stride;
-    wire [24:2] scale_target_src_addr = reg_src_addr + scale_row_off[22:0];
+    wire [MEM_ADDR_W-1:2] scale_row_ext = scale_row_off;
+    wire [MEM_ADDR_W-1:2] scale_target_src_addr = reg_src_addr + scale_row_ext;
     wire [9:0]  scale_src_last = (reg_src_words != 10'd0) ? (reg_src_words - 10'd1) : 10'd0;
     wire [9:0]  scale_word_raw = (cmd_depth == 3'd4) ? {1'b0, scale_x_acc[25:17]}
                                                      : {2'b00, scale_x_acc[25:18]};
@@ -500,8 +506,8 @@ module mac_blitter (
             dph_active          <= 1'b0;
             dph_write           <= 1'b0;
             dph_addr            <= 5'd0;
-            reg_dst_addr        <= 23'd0;
-            reg_src_addr        <= 23'd0;
+            reg_dst_addr        <= {(MEM_ADDR_W-2){1'b0}};
+            reg_src_addr        <= {(MEM_ADDR_W-2){1'b0}};
             reg_dst_stride      <= 14'd0;
             reg_src_stride      <= 14'd0;
             reg_rows            <= 11'd0;
@@ -531,10 +537,10 @@ module mac_blitter (
             cmd_pat_y0          <= 3'd0;
             cmd_arith           <= 2'd0;
             state               <= ST_IDLE;
-            cur_dst_addr        <= 23'd0;
-            cur_src_addr        <= 23'd0;
-            cur_dst_line        <= 21'd0;
-            src_line            <= 21'd0;
+            cur_dst_addr        <= {(MEM_ADDR_W-2){1'b0}};
+            cur_src_addr        <= {(MEM_ADDR_W-2){1'b0}};
+            cur_dst_line        <= {(MEM_ADDR_W-4){1'b0}};
+            src_line            <= {(MEM_ADDR_W-4){1'b0}};
             rows_rem            <= 11'd0;
             cur_pat_y           <= 3'd0;
             dst_widx            <= 10'd0;
@@ -552,7 +558,7 @@ module mac_blitter (
             arith_step          <= 3'd0;
             scale_y_acc         <= 26'd0;
             scale_x_acc         <= 26'd0;
-            cached_src_row_addr <= 23'd0;
+            cached_src_row_addr <= {(MEM_ADDR_W-2){1'b0}};
             cached_src_valid    <= 1'b0;
             scale_word_acc      <= 32'd0;
             pix_sub             <= 2'd0;
@@ -562,10 +568,10 @@ module mac_blitter (
             b_need_rmw          <= 1'b0;
             b_any_active        <= 1'b0;
             inv_valid           <= 1'b0;
-            inv_index           <= 10'd0;
+            inv_index           <= {L1_IDX_W{1'b0}};
             dma_req             <= 1'b0;
             dma_we              <= 1'b0;
-            dma_addr            <= 23'd0;
+            dma_addr            <= {(MEM_ADDR_W-2){1'b0}};
             dma_wdata0          <= 32'd0;
             dma_wdata1          <= 32'd0;
             dma_wdata2          <= 32'd0;
@@ -586,8 +592,8 @@ module mac_blitter (
             // Register writes
             if (dph_active && dph_write && !busy) begin
                 case (dph_addr)
-                    5'd3:  reg_dst_addr    <= hwdata[24:2];
-                    5'd4:  reg_src_addr    <= hwdata[24:2];
+                    5'd3:  reg_dst_addr    <= hwdata[MEM_ADDR_W-1:2];
+                    5'd4:  reg_src_addr    <= hwdata[MEM_ADDR_W-1:2];
                     5'd5:  begin
                         reg_dst_stride <= hwdata[15:2];
                         reg_src_stride <= hwdata[31:18];
@@ -652,7 +658,7 @@ module mac_blitter (
                     end
 
                     ST_ROW_INIT: begin
-                        cur_dst_line <= cur_dst_addr[24:4];
+                        cur_dst_line <= cur_dst_addr[MEM_ADDR_W-1:4];
                         dst_widx     <= 10'd0;
                         dst_w_rem    <= reg_dst_words;
                         src_widx     <= 10'd0;
@@ -664,7 +670,7 @@ module mac_blitter (
                         if (cmd_op == OP_SCALE) begin
                             scale_x_acc    <= reg_scale_x0;
                             cur_src_addr   <= scale_target_src_addr;
-                            src_line       <= scale_target_src_addr[24:4];
+                            src_line       <= scale_target_src_addr[MEM_ADDR_W-1:4];
                             src_skip_lanes <= scale_target_src_addr[3:2];
                             if ((reg_src_words == 10'd0) ||
                                 (cached_src_valid && (scale_target_src_addr == cached_src_row_addr))) begin
@@ -674,18 +680,18 @@ module mac_blitter (
                                 cached_src_valid    <= 1'b1;
                                 dma_req             <= 1'b1;
                                 dma_we              <= 1'b0;
-                                dma_addr            <= {scale_target_src_addr[24:4], 2'b00};
+                                dma_addr            <= {scale_target_src_addr[MEM_ADDR_W-1:4], 2'b00};
                                 state               <= ST_SRC_RD_REQ;
                             end
                         end else begin
-                            src_line       <= cur_src_addr[24:4];
+                            src_line       <= cur_src_addr[MEM_ADDR_W-1:4];
                             src_skip_lanes <= cur_src_addr[3:2];
                             if ((cmd_op == OP_FILL) || (reg_src_words == 10'd0)) begin
                                 state <= ST_BURST_PREP;
                             end else begin
                                 dma_req  <= 1'b1;
                                 dma_we   <= 1'b0;
-                                dma_addr <= {cur_src_addr[24:4], 2'b00};
+                                dma_addr <= {cur_src_addr[MEM_ADDR_W-1:4], 2'b00};
                                 state    <= ST_SRC_RD_REQ;
                             end
                         end
@@ -705,7 +711,7 @@ module mac_blitter (
                                 src_widx <= src_widx + 10'd1;
                             if (r_lane == 2'd3) begin
                                 src_skip_lanes <= 2'd0;
-                                src_line       <= src_line + 21'd1;
+                                src_line       <= src_line + {{(MEM_ADDR_W-5){1'b0}}, 1'b1};
                                 if ((src_widx + ((r_lane >= src_skip_lanes) && (src_widx < reg_src_words) ? 10'd1 : 10'd0)) >= reg_src_words) begin
                                     src_rd_idx <= 10'd0;
                                     init_step  <= 2'd0;
@@ -716,7 +722,7 @@ module mac_blitter (
                                 end else begin
                                     dma_req  <= 1'b1;
                                     dma_we   <= 1'b0;
-                                    dma_addr <= {src_line + 21'd1, 2'b00};
+                                    dma_addr <= {src_line + {{(MEM_ADDR_W-5){1'b0}}, 1'b1}, 2'b00};
                                     state    <= ST_SRC_RD_REQ;
                                 end
                             end else begin
@@ -896,18 +902,18 @@ module mac_blitter (
                                     state <= ST_IDLE;
                                 end else begin
                                     rows_rem     <= rows_rem - 11'd1;
-                                    cur_dst_addr <= cmd_dir_up ? (cur_dst_addr - {9'd0, reg_dst_stride}) :
-                                                                 (cur_dst_addr + {9'd0, reg_dst_stride});
+                                    cur_dst_addr <= cmd_dir_up ? (cur_dst_addr - {{(MEM_ADDR_W-16){1'b0}}, reg_dst_stride}) :
+                                                                 (cur_dst_addr + {{(MEM_ADDR_W-16){1'b0}}, reg_dst_stride});
                                     if (cmd_op == OP_SCALE)
                                         scale_y_acc <= scale_y_acc + reg_scale_dy;
                                     else
-                                        cur_src_addr <= cmd_dir_up ? (cur_src_addr - {9'd0, reg_src_stride}) :
-                                                                     (cur_src_addr + {9'd0, reg_src_stride});
+                                        cur_src_addr <= cmd_dir_up ? (cur_src_addr - {{(MEM_ADDR_W-16){1'b0}}, reg_src_stride}) :
+                                                                     (cur_src_addr + {{(MEM_ADDR_W-16){1'b0}}, reg_src_stride});
                                     cur_pat_y <= cmd_dir_up ? (cur_pat_y - 3'd1) : (cur_pat_y + 3'd1);
                                     state     <= ST_ROW_INIT;
                                 end
                             end else begin
-                                cur_dst_line <= cur_dst_line + 21'd1;
+                                cur_dst_line <= cur_dst_line + {{(MEM_ADDR_W-5){1'b0}}, 1'b1};
                                 burst_first  <= 1'b0;
                                 state        <= ST_BURST_PREP;
                             end
@@ -997,7 +1003,7 @@ module mac_blitter (
                         if (dma_ready) begin
                             dma_req   <= 1'b0;
                             inv_valid <= 1'b1;
-                            inv_index <= cur_dst_line[13:4];
+                            inv_index <= cur_dst_line[L1_IDX_W+3:4];
                             state     <= ST_DST_WR_WAIT;
                         end
                     end
@@ -1009,18 +1015,18 @@ module mac_blitter (
                                     state <= ST_IDLE;
                                 end else begin
                                     rows_rem     <= rows_rem - 11'd1;
-                                    cur_dst_addr <= cmd_dir_up ? (cur_dst_addr - {9'd0, reg_dst_stride}) :
-                                                                 (cur_dst_addr + {9'd0, reg_dst_stride});
+                                    cur_dst_addr <= cmd_dir_up ? (cur_dst_addr - {{(MEM_ADDR_W-16){1'b0}}, reg_dst_stride}) :
+                                                                 (cur_dst_addr + {{(MEM_ADDR_W-16){1'b0}}, reg_dst_stride});
                                     if (cmd_op == OP_SCALE)
                                         scale_y_acc <= scale_y_acc + reg_scale_dy;
                                     else
-                                        cur_src_addr <= cmd_dir_up ? (cur_src_addr - {9'd0, reg_src_stride}) :
-                                                                     (cur_src_addr + {9'd0, reg_src_stride});
+                                        cur_src_addr <= cmd_dir_up ? (cur_src_addr - {{(MEM_ADDR_W-16){1'b0}}, reg_src_stride}) :
+                                                                     (cur_src_addr + {{(MEM_ADDR_W-16){1'b0}}, reg_src_stride});
                                     cur_pat_y <= cmd_dir_up ? (cur_pat_y - 3'd1) : (cur_pat_y + 3'd1);
                                     state     <= ST_ROW_INIT;
                                 end
                             end else begin
-                                cur_dst_line <= cur_dst_line + 21'd1;
+                                cur_dst_line <= cur_dst_line + {{(MEM_ADDR_W-5){1'b0}}, 1'b1};
                                 burst_first  <= 1'b0;
                                 state        <= ST_BURST_PREP;
                             end

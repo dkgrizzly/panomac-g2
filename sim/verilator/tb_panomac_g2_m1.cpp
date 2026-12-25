@@ -169,6 +169,9 @@ int main(int argc, char **argv) {
     int burst_idx = 0;
 
     top.clk_50 = 0;
+    top.pix_clk = 0;
+    top.pix_clk_90 = 0;
+    top.mon_sense_mode = 0;
     top.rst_n = 0;
     top.ddr2_init_done = 0;
     top.mem_rdata = 0;
@@ -281,6 +284,8 @@ int main(int argc, char **argv) {
         }
 
         top.clk_50 = 1;
+        top.pix_clk = (cyc & 1ULL) ? 0 : 1;
+        top.pix_clk_90 = ((cyc >> 1) & 1ULL) ? 1 : 0;
         top.spi_miso = flash.step(top.spi_cs_n, top.spi_clk, top.spi_mosi);
         top.eval();
 
@@ -493,6 +498,7 @@ int main(int argc, char **argv) {
         top.mem_ready = next_ready;
 
         top.clk_50 = 0;
+        top.pix_clk_90 = (cyc & 1ULL) ? 0 : 1;
         top.eval();
     }
 

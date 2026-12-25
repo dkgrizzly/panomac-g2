@@ -16,6 +16,8 @@ module tb_mac_q800_m1;
     reg        rom_ovl  = 1'b0;
     reg        rom_wp   = 1'b1;
     reg        cache_en = 1'b1;
+    reg        mmu_en   = 1'b0;
+    reg        mmu_32bit = 1'b1;
     reg [5:0]  slot_en  = 6'b111001; // Slots $9, $C, $D, $E
     reg [11:0] rd_page  = 12'd0;
     reg        rd_active = 1'b1;
@@ -30,6 +32,7 @@ module tb_mac_q800_m1;
     mac_q800_mmu #(.MEM_ADDR_W(27), .DUAL_HEAD(0)) u_mmu (
         .cpu_addr(cpu_addr), .cpu_fc(cpu_fc),
         .boot_overlay(boot_ovl), .rom_overlay(rom_ovl), .rom_wp(rom_wp), .cache_en(cache_en),
+        .mmu_en(mmu_en), .mmu_32bit(mmu_32bit),
         .slot_en(slot_en), .rd_page(rd_page), .rd_active(rd_active),
         .sel_boot_rom(sel_boot_rom), .sel_boot_sram(sel_boot_sram), .sel_sys_ctrl(sel_sys_ctrl),
         .sel_gpio_uart(sel_gpio_uart), .sel_spi(sel_spi), .sel_clk_i2c(sel_clk_i2c),
@@ -49,7 +52,7 @@ module tb_mac_q800_m1;
     reg [15:0] v2_wdata = 16'd0;
     wire       v2_ack;
     wire [15:0] v2_rdata;
-    reg [5:0]  slot_irq_n = 6'b111111;
+    reg [6:0]  slot_irq_n = 7'b1111111;
     reg        asc_irq = 1'b0, esp_irq = 1'b0, esp_drq = 1'b0;
     wire       power_off, via2_irq;
 
@@ -69,17 +72,16 @@ module tb_mac_q800_m1;
     reg [15:0] io_wdata = 16'd0;
     wire       io_ack;
     wire [15:0] io_rdata;
-    wire       dafb_vbl_irq;
 
     mac_q800_io_stubs #(.SIM_FAST_TICK(1), .CPU_CLK_MHZ(50)) u_stubs (
         .clk(clk), .rst_n(rst_n),
         .req_valid(io_valid), .req_write(io_write),
         .sel_djmemc(sel_djmemc), .sel_iosb(sel_iosb), .sel_eth_prom(sel_eth_prom),
         .sel_sonic(sel_sonic), .sel_scc(sel_scc), .sel_esp(sel_esp),
-        .sel_swim2(sel_swim2), .sel_dafb(sel_dafb),
+        .sel_swim2(sel_swim2),
         .addr(io_addr), .we_hi(io_wh), .we_lo(io_wl), .wdata(io_wdata),
         .req_ack(io_ack), .rdata(io_rdata),
-        .mac_addr(48'h02504D000002), .mon_sense(3'b110), .dafb_vbl_irq(dafb_vbl_irq)
+        .mac_addr(48'h02504D000002)
     );
 
     integer errs = 0;
@@ -182,14 +184,32 @@ module tb_mac_q800_m1;
         cpu_addr = 32'hE000_0010; #1;
         if (!sel_ddr2 || ddr2_addr !== 27'h520_0010) begin $display("FAIL SuperSlot E RAMDisk"); errs = errs + 1; end
 
-        // 2. VIA2 slot IRQ routing & _PowerOff
+        // 1b. 24-bit logical mode checks (mmu_en=1, mmu_32bit=0)
+        mmu_en = 1'b1; mmu_32bit = 1'b0;
+        cpu_addr = 32'h0086_C3E0; #1;
+        if (!sel_ddr2 || ddr2_addr !== 27'h406_C3E0 || !ddr2_is_wp) begin
+            $display("FAIL 24b ROM decode: ddr2=%b addr=%07x wp=%b", sel_ddr2, ddr2_addr, ddr2_is_wp); errs = errs + 1;
+        end
+        cpu_addr = 32'h00C0_0000; #1;
+        if (!sel_slotC_mmio) begin $display("FAIL 24b Slot C MMIO"); errs = errs + 1; end
+        cpu_addr = 32'h00CF_FFEC; #1;
+        if (!sel_ddr2 || ddr2_addr !== 27'h414_FFEC || !ddr2_is_wp) begin
+            $display("FAIL 24b Slot C DeclROM: %07x", ddr2_addr); errs = errs + 1;
+        end
+        cpu_addr = 32'h00F0_0000; #1;
+        if (!sel_via1) begin $display("FAIL 24b VIA1"); errs = errs + 1; end
+        cpu_addr = 32'h00FF_000C; #1;
+        if (!sel_board_ctrl) begin $display("FAIL 24b board_ctrl"); errs = errs + 1; end
+        mmu_en = 1'b0; mmu_32bit = 1'b1;
+
+        // 2. VIA2 slot IRQ routing (bit 6 = Slot $0/DAFB) & _PowerOff
         via2_wr(13'h1C00, 8'h82); // IER: enable CA1/slot IRQ (bit 1)
-        slot_irq_n = 6'b111110;   // Slot $9/DAFB asserts IRQ
+        slot_irq_n = 7'b0111111;  // Slot $0/DAFB asserts IRQ (bit 6)
         repeat (3) @(posedge clk);
         if (!via2_irq) begin $display("FAIL VIA2 slot IRQ not asserted"); errs = errs + 1; end
         via2_rd(13'h0200, bv);    // BufA
-        if (bv !== 8'hFE) begin $display("FAIL VIA2 BufA=%02x expected FE", bv); errs = errs + 1; end
-        slot_irq_n = 6'b111111;
+        if (bv !== 8'hBF) begin $display("FAIL VIA2 BufA=%02x expected BF", bv); errs = errs + 1; end
+        slot_irq_n = 7'b1111111;
         via2_wr(13'h1A00, 8'h02); // Clear IFR bit 1
         repeat (2) @(posedge clk);
         if (via2_irq) begin $display("FAIL VIA2 slot IRQ did not clear"); errs = errs + 1; end
@@ -202,8 +222,6 @@ module tb_mac_q800_m1;
         if (hv !== 16'h0004) begin $display("FAIL SONIC rev: %04x", hv); errs = errs + 1; end
         io_rd16(32'h50F0_8000, hv); // bitrev(0x02) = 0x40
         if (hv[15:8] !== 8'h40) begin $display("FAIL SONIC PROM[0]: %02x", hv[15:8]); errs = errs + 1; end
-        io_rd16(32'hF980_001E, hv); // DAFB monitor sense 3'b110
-        if (hv !== 16'h0006) begin $display("FAIL DAFB mon_sense: %04x", hv); errs = errs + 1; end
 
         if (errs == 0)
             $display("PASS: tb_mac_q800_m1 (MMU 128MB/Q800/DAFB/SuperSlot, VIA2, Q800 I/O stubs)");

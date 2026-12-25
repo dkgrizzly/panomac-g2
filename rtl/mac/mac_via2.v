@@ -20,7 +20,7 @@ module mac_via2 #(
     output reg         req_ack,
     output reg  [15:0] rdata,
 
-    input  wire [5:0]  slot_irq_n,    // Active-low: [0]=$9/DAFB, [1]=$A, [2]=$B, [3]=$C, [4]=$D, [5]=$E
+    input  wire [6:0]  slot_irq_n,    // Active-low: [6]=$0/DAFB, [5]=$E, [4]=$D, [3]=$C, [2]=$B, [1]=$A, [0]=$9
     input  wire        asc_irq,       // Active-high from mac_asc
     input  wire        esp_irq,       // Active-high from ESP SCSI
     input  wire        esp_drq,       // Active-high from ESP SCSI
@@ -54,14 +54,14 @@ module mac_via2 #(
     reg [6:0]  ifr = 7'd0;
     reg [6:0]  ier = 7'd0;
 
-    wire any_slot_irq = (slot_irq_n != 6'b111111);
+    wire any_slot_irq = (slot_irq_n != 7'b1111111);
     reg  prev_slot_irq = 1'b0;
     reg  prev_asc_irq  = 1'b0;
     reg  prev_esp_irq  = 1'b0;
     reg  prev_esp_drq  = 1'b0;
 
-    // Quadra 800 VIA2 Port A: [5:0] = active-low slot IRQs ($E..$9), [7:6] = 1
-    wire [7:0] in_a = {2'b11, slot_irq_n};
+    // Quadra 800 VIA2 Port A: [6]=$0/DAFB, [5:0]=NuBus slots ($E..$9), [7]=1
+    wire [7:0] in_a = {1'b1, slot_irq_n};
     wire [7:0] in_b = 8'hFF;
     wire [7:0] rd_a = (out_a & dir_a) | (in_a & ~dir_a);
     wire [7:0] rd_b = (out_b & dir_b) | (in_b & ~dir_b);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Top Wrapper for PanoMac G2 Quadra 800 SoC (M1 Verilator sim)
+// Top Wrapper for PanoMac G2 Quadra 800 SoC (M1/M2 Verilator sim)
 
 `timescale 1ns / 1ps
 
@@ -10,6 +10,8 @@ module panomac_g2_sim_top #(
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
+    input  wire                  pix_clk,
+    input  wire                  pix_clk_90,
 
     input  wire                  ddr2_init_done,
     output wire [2:0]            ddr2_rd_tap,
@@ -49,6 +51,24 @@ module panomac_g2_sim_top #(
     output wire                  audio_dacdat,
     output wire                  audio_adclrc,
 
+    output wire                  dvi0_hsync,
+    output wire                  dvi0_vsync,
+    output wire                  dvi0_de,
+    output wire                  dvi0_clk_p,
+    output wire                  dvi0_clk_n,
+    output wire [11:0]           dvi0_data,
+    output wire                  dvi0_reset_n,
+
+    output wire                  dvi1_hsync,
+    output wire                  dvi1_vsync,
+    output wire                  dvi1_de,
+    output wire                  dvi1_clk_p,
+    output wire                  dvi1_clk_n,
+    output wire [11:0]           dvi1_data,
+    output wire                  dvi1_reset_n,
+
+    input  wire [2:0]            mon_sense_mode,
+
     output wire [31:0]           dbg_pc,
     output wire [31:0]           dbg_addr,
     output wire [1:0]            dbg_busstate,
@@ -62,7 +82,14 @@ module panomac_g2_sim_top #(
     output wire [15:0]           dbg_tc_040,
     output wire [2:0]            dbg_c040_cache_op,
     output wire [15:0]           dbg_cpu_wdata,
-    output wire                  dbg_cpu_nwr
+    output wire                  dbg_cpu_nwr,
+    output wire [7:0]            dbg_vid_r,
+    output wire [7:0]            dbg_vid_g,
+    output wire [7:0]            dbg_vid_b,
+    output wire                  dbg_vid_hsync,
+    output wire                  dbg_vid_vsync,
+    output wire                  dbg_vid_de,
+    output wire [2:0]            dbg_dafb_depth
 );
 
     panomac_g2_soc #(
@@ -77,6 +104,8 @@ module panomac_g2_sim_top #(
         .rst_n             (rst_n),
         .clk_24            (clk_50),
         .rst_n_24          (rst_n),
+        .pix_clk           (pix_clk),
+        .pix_clk_90        (pix_clk_90),
         .ddr2_init_done    (ddr2_init_done),
         .ddr2_rd_tap       (ddr2_rd_tap),
         .mem_req           (mem_req),
@@ -111,8 +140,22 @@ module panomac_g2_sim_top #(
         .audio_daclrc      (audio_daclrc),
         .audio_dacdat      (audio_dacdat),
         .audio_adclrc      (audio_adclrc),
+        .dvi0_hsync        (dvi0_hsync),
+        .dvi0_vsync        (dvi0_vsync),
+        .dvi0_de           (dvi0_de),
+        .dvi0_clk_p        (dvi0_clk_p),
+        .dvi0_clk_n        (dvi0_clk_n),
+        .dvi0_data         (dvi0_data),
+        .dvi0_reset_n      (dvi0_reset_n),
+        .dvi1_hsync        (dvi1_hsync),
+        .dvi1_vsync        (dvi1_vsync),
+        .dvi1_de           (dvi1_de),
+        .dvi1_clk_p        (dvi1_clk_p),
+        .dvi1_clk_n        (dvi1_clk_n),
+        .dvi1_data         (dvi1_data),
+        .dvi1_reset_n      (dvi1_reset_n),
         .mac_addr          (48'h02504D000002),
-        .mon_sense         (3'b110), // Apple 13" 640x480
+        .mon_sense_mode    (mon_sense_mode),
         .dbg_pc            (dbg_pc),
         .dbg_addr          (dbg_addr),
         .dbg_busstate      (dbg_busstate),
@@ -126,7 +169,14 @@ module panomac_g2_sim_top #(
         .dbg_tc_040        (dbg_tc_040),
         .dbg_c040_cache_op (dbg_c040_cache_op),
         .dbg_cpu_wdata     (dbg_cpu_wdata),
-        .dbg_cpu_nwr       (dbg_cpu_nwr)
+        .dbg_cpu_nwr       (dbg_cpu_nwr),
+        .dbg_vid_r         (dbg_vid_r),
+        .dbg_vid_g         (dbg_vid_g),
+        .dbg_vid_b         (dbg_vid_b),
+        .dbg_vid_hsync     (dbg_vid_hsync),
+        .dbg_vid_vsync     (dbg_vid_vsync),
+        .dbg_vid_de        (dbg_vid_de),
+        .dbg_dafb_depth    (dbg_dafb_depth)
     );
 
 endmodule

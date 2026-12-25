@@ -28,6 +28,7 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define SYS_ROM_WP    (1U << 2)
 #define SYS_CACHE_EN  (1U << 4)
 #define SYS_FLUSH     (1U << 5)
+#define SYS_SLOTC_EN  (1U << 13)
 #define SYS_TAP_SHIFT 8U
 #define SYS_TAP_MASK  (7U << 8)
 #define SYS_DDR2_RDY  (1U << 16)
@@ -38,9 +39,12 @@ extern int lz4_decompress_block(const uint8_t *src, uint32_t src_len,
 #define MAC_ROM_DST   ((uint8_t *)0x40800000U)
 #define MAC_ROM_HDR   ((volatile uint32_t *)0x40800000U)
 
-#define PMRM_MAGIC    0x504D524DU
-#define WLSC_MAGIC    0x574C5343U
-#define MAX_ROM_BYTES 0x00100000U
+#define PMRM_MAGIC     0x504D524DU
+#define PMDR_MAGIC     0x504D4452U
+#define PMDR_EXT_SLOTC 0x504D4331U
+#define FLASH_DECL_OFF 0x001B0000U
+#define WLSC_MAGIC     0x574C5343U
+#define MAX_ROM_BYTES  0x00100000U
 #define RAM_TOP_WLSC  ((volatile uint32_t *)0x03FFFF80U)
 
 static void uart_putc(char c)
@@ -220,6 +224,31 @@ void boot_main(void)
         uart_puts("[G2BOOT] SUM ERR\r\n");
         SYS_SCRATCH = 0xDEAD0004U;
         return;
+    }
+
+    /* Unpack optional Slot $C Decl ROM container at 0x1B0000 (while rom_wp == 0) */
+    {
+        uint32_t pmdr[8];
+        spi_read(FLASH_DECL_OFF, (uint8_t *)pmdr, 32U);
+        if (pmdr[0] == PMDR_MAGIC && pmdr[7] == PMDR_EXT_SLOTC) {
+            uint32_t sc_hdr[3];
+            uint32_t sc_off = FLASH_DECL_OFF + 32U + ((pmdr[2] + 3U) & ~3U) + ((pmdr[5] + 3U) & ~3U);
+            spi_read(sc_off, (uint8_t *)sc_hdr, 12U);
+            if (sc_hdr[0] > 0U && sc_hdr[0] <= 65536U && (sc_hdr[0] & 3U) == 0U &&
+                sc_hdr[1] > 0U && sc_hdr[1] <= 65536U) {
+                uint8_t *dst = (uint8_t *)(uintptr_t)(0xFD000000U - sc_hdr[0]);
+                uint32_t asum_unused = 0U;
+                SYS_CTRL |= SYS_SLOTC_EN;
+                spi_read(sc_off + 12U, SPI_STAGING, sc_hdr[1]);
+                if (lz4_decompress_block(SPI_STAGING, sc_hdr[1], dst, sc_hdr[0]) == (int)sc_hdr[0] &&
+                    verify_and_sum_rom(dst, sc_hdr[0], &asum_unused) == sc_hdr[2]) {
+                    uart_puts("[G2BOOT] SLOTC OK\r\n");
+                } else {
+                    SYS_CTRL &= ~SYS_SLOTC_EN;
+                    uart_puts("[G2BOOT] SLOTC ERR\r\n");
+                }
+            }
+        }
     }
 
     /* Seed Apple 'WLSC' warm-start magic at top of 64 MB RAM so ROM skips the

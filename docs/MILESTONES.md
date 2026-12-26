@@ -13,7 +13,7 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
 | **M2** | Quadra 800 `DAFB` Video, Dual `CH7301C` (`DUAL_HEAD=0|1`) & Slot `$C` `.PanoQD` Blitter -> Happy Mac | **Complete** |
 | **M3** | Slot `$E` `.PanoUSB` (ULPI USB 2.0 + DDR2 DMA), `46 MB` RAMDisk, UART KVM & `EASC`/`WM8750` -> System 7.5/8.1 Desktop | **Complete** |
 | **M4** | `ETH_MODE=SONIC|NUBUS` (`DP83932` + `88E1119R` 100/1000 & Slot `$B`), Slot `$D` `.PanoFPU` 68040 & ISE Timing Closure | **Complete** |
-| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`) Complete**; **M5b HW 68040 MMU (`HW_MMU=1`) Complete**; **M5c HW 68040 FPU (`HW_FPU=1`) Complete**; M5d Clean-Room 68040 Core | **In Progress** |
+| **M5** | Stretch Goals: **M5a Dual-Head (`DUAL_HEAD=1`)**, **M5b HW 68040 MMU (`HW_MMU=1`)**, **M5c HW 68040 FPU (`HW_FPU=1`)**, **M5d Clean-Room 50 MHz 68040 Core (`CPU_CORE=1`)** | **Complete** |
 
 ---
 
@@ -114,5 +114,20 @@ All milestones are verified in Verilator + Icarus Verilog and synthesized with X
     - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,698,702 B`, `16,404` FFs (`8%`), `39,393` LUTs (`42%`), `13,032` slices (`56%`), `48` RAMB16 + `4` RAMB8, `42` DSP48A1s (`23%`); `clk_25=38.846 ns (25.74 MHz)`, `clk_100=9.130 ns`, `clk_100_90=7.557 ns`, `clk_125=7.642 ns`, `clk_50=11.604 ns`, `ulpi_clk0_raw=15.537 ns`.
     - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `3,046,410 B`, `16,391` FFs (`12%`), `39,362` LUTs (`62%`), `12,969` slices (`81%`), `48` RAMB16 + `4` RAMB8, `42` DSP48A1s (`23%`); `clk_25=35.816 ns (27.92 MHz)`, `clk_100=9.341 ns`, `clk_100_90=5.465 ns`, `clk_125=6.914 ns`, `clk_50=8.000 ns`, `ulpi_clk0_raw=12.459 ns`.
 
-### M5d — Remaining Stretch Goal
-1. **M5d — Clean-Room Pipelined 68040 Core:** Native 32-bit core targeting `50 MHz` plugging directly into the 32-bit L1 cache bus (reusing `mac_mmu68040` and `mac_fpu68040`).
+### M5d — Clean-Room Pipelined 50 MHz Native 32-bit MC68040 Core (`CPU_CORE=1`) — **Complete**
+- Implemented clean-room native 32-bit MC68040 CPU (`rtl/cpu/m68040_core.v`, `m68040_decode.v`, `m68040_alu.v`, `m68040_muldiv.v`, `m68040_bf.v`) connected directly to the 32-bit `mac_l1_cache.v` bus (`SYS_ID[28]=0x1000_0000`, `CPU_CORE ?= 1` default) with registered 32→16 big-endian peripheral bridge (`rtl/mac/m68k_bus32_to_16.v`), reusing `mac_mmu68040` and `mac_fpu68040` (`TG68K.C` retained under `CPU_CORE=0` @ `25 MHz`).
+- Optimized for Spartan-6 area and `50.000 MHz` (`20.000 ns`) timing closure:
+  - `m68040_alu.v`: collapsed 29 barrel shifters into a single 65-bit right-funnel shifter + thermometer `asl_ovf_mask`.
+  - `m68040_bf.v`: reduced 9 shifters to 3 shifters + thermometer mask tables.
+  - `m68040_muldiv.v`: 2-cycle `4× DSP48A1` 32×32→64 multiplier + 16/32-cycle divider.
+  - `m68040_core.v`: `1W/3R` `RAM32M` distributed-RAM register file (`regs[0:15]`), `8×16-bit` distributed-RAM IFQ (`ifq_mem`), registered `MOVEM` index (`mm_cur_reg`), `ST_CAS_CMP` FF-only compare stage, `CHK2` pre-latch, `ifq_top` removed from `ST_DISPATCH` register read mux, and 12 `write_reg` sites (incl. `ST_ALU_WB`, `ST_BF_WB`, `ST_MOVEC_EX`, `ST_MD_WAIT`) routed through registered `ST_WB2`.
+  - `rtl/top/panomac_g2_soc.v` / `panomac_g2_top.v` / `constraints/panomac_g2.ucf`: registered `cpu32_berr`, `clk_soc = 50 MHz` when `CPU_CORE!=0`, local 2-FF `rst_soc_sync`, bidirectional `tnm_clk_50` CDC `TIG` constraints.
+  - `rtl/video/mac_blitter.v`: added 1-stage multiplier pipeline (`yuv_step` 0→1→2, registered `p_*_r` products) to break the 4-deep DSP48A1 cascade in `OP_YUV2RGB` (`24.964 ns` → `< 20 ns`).
+- **Verification:**
+  - Unit & differential suite (`make test-m68040-alu test-m68040-muldiv test-m68040-core`): `tb_m68040_alu` **PASS** (39 vectors), `tb_m68040_muldiv` **PASS** (15 vectors), `tb_m68040_core` **PASS** on `test_040` (`cinv=2 cpush=2 line=1 pflush=2 ptest=2 cyc=1796`), `test_fpu040` (`ops=52 traps=2 fsave=3 cyc=2583`), and `test_m5d` (`boot/test_m5d/test_m5d.S`, `csum=0xbe61d8e2 cyc=3415`, bit-for-bit differential match vs `TG68KdotC_Kernel`).
+  - Full 15-target regression (`test-m68040-alu`, `test-m68040-muldiv`, `test-m68040-core`, `test-tg68k-040`, `test-fpu68040-cpu`, `test-mmu68040-unit`, `test-fpu68040-unit`, `test-slotc-vid-unit`, `test-m0-unit`, `test-m2-g2-unit`, `test-m3-g2-unit`, `test-sonic-unit`, `check-decl-roms` [37 files], `check-licenses` [154 files], `check-privacy` [218 files]): **PASS**.
+  - Verilator M5d (`sim/verilator/tb_panomac_g2_m5d.cpp`, `CPU_CORE=1 HW_MMU=1 HW_FPU=1 ETH_MODE=0 DUAL_HEAD=0`, `m6_usb_hd.img`): **PASS** (`cyc=318,381,673` = `6.37 s` @ `50 MHz` vs TG68K's `6.60 s` @ `25 MHz`, `tdbra=0x1866`, `boot_done=1`, `native_hwcfg_fpu=1` `first=0xDC00 final=0xFC00`, `fpu_ops=22`, `fpu_traps=0`, `fpu_fsave=0`, `max_TC=0xC000`, `cur_TC=0xC000`, `mmu_walks=140,254`, `mmu_atc_hits=15,355,795`, `mmu_faults=0`, `dafb_wr=164,000`, `frames=379`, `depth=3`, `nz_px=153,576`, `black_errs=0`, `eth_rst_dropped=0`).
+  - Xilinx ISE 14.7 (`CPU_CORE=1 HW_MMU=1 HW_FPU=1 ETH_MODE=SONIC DUAL_HEAD=0 DDR2_CLK_MHZ=100`, **`Timing errors: 0  Score: 0  (Setup/Max: 0, Hold: 0)`**, `0` DRC errors):
+    - `g2b SONIC d100` (`xc6slx150-2-fgg484`): `3,640,736 B` (`57,966 B` smaller than TG68K), `17,467` FFs (`9%`), `43,797` LUTs (`47%`), `14,095` slices (`61%`), `48` RAMB16 + `4` RAMB8, `32` DSP48A1s (`17%`, 10 fewer than TG68K), `12/16` BUFGs; `TS_u_g2_clk_c50_raw=19.659 ns (50.867 MHz)`, `clk_100=8.615 ns`, `clk_100_90=8.144 ns`, `clk_125=7.266 ns`, `vid0=12.808 ns`, `ulpi_clk0_raw=13.934 ns`, `clk_24=16.345 ns`.
+    - `g2c SONIC d100` (`xc6slx100-3-fgg484`): `3,014,750 B` (`31,660 B` smaller than TG68K), `17,500` FFs (`13%`), `43,743` LUTs (`69%`), `13,349` slices (`84%`), `48` RAMB16 + `4` RAMB8, `32` DSP48A1s (`17%`), `12/16` BUFGs; `TS_u_g2_clk_c50_raw=19.847 ns (50.385 MHz)`, `clk_100=9.140 ns`, `clk_100_90=5.748 ns`, `clk_125=6.808 ns`, `vid0=12.194 ns`, `ulpi_clk0_raw=10.810 ns`, `clk_24=12.193 ns`.
+  - Flash images packed via `make panomac-g2-images`: `panomac_g2b_multiboot.bin` (`16 MB`), `panomac_g2c_multiboot.bin` (`8 MB`), and `panomac_g2_standalone.bin` (`8 MB`).

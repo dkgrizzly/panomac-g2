@@ -9,6 +9,7 @@
 | Parameter / Make Variable | Values | Default | Effect |
 | :--- | :--- | :--- | :--- |
 | `BOARD` | `g2b`, `g2c` | `g2b` | Selects `xc6slx150-2-fgg484` + `16 MB` flash map or `xc6slx100-3-fgg484` + `8 MB` flash map |
+| `CPU_CORE` | `0`, `1` | `1` | `1`: clean-room native 32-bit `m68040_core` at `50 MHz`; `0`: legacy `TG68K.C` at `25 MHz` |
 | `ETH_MODE` | `SONIC`, `NUBUS` | `SONIC` | Enables Quadra 800 `DP83932` SONIC (`$50F0_A000`) or stubs SONIC and exposes NuBus Slot `$B` `.ENET` |
 | `DUAL_HEAD` | `0`, `1` | `0` | `0`: mirror DAFB to `DVI1` and hide Slot `$C` video sResource; `1`: expose Slot `$C` video on `DVI1` |
 | `HW_MMU` | `0`, `1` | `1` | `1`: enable hardware MC68040 table-walking MMU (`mac_mmu68040.v`); `0`: legacy identity MMU stub |
@@ -24,8 +25,8 @@
 - **`g2_clock_reset.v` (`PLL_BASE #0`, VCO = `1000 MHz`):**
   - `clk_125` (`125 MHz`): GMII TX / PHY reference.
   - `clk_100` / `clk_100_90` (`100 MHz`, `0 deg` / `90 deg`): DDR2 PHY & `100 MHz` DDR2 controller. `IDDR2` and `ODDR2` on shared DQ pads share `(clk_100_90_n, clk_100_90)` with a replicated per-bank `posedge clk_100` pre-stage (clearing Spartan-6 IOB `PINFEED` and `.SR` timing rules).
-  - `clk_50` (`50 MHz`): `50 MHz` DDR2 fallback (`DDR2_CLK_MHZ=50`) and video/ULPI reset sequencing; M5 pipelined 68040 core targets `50 MHz`.
-  - `clk_25` (`25 MHz`): SoC / `TG68K.C` 68040 / L1 Cache / AHB-Lite interconnect (`DDR2_CLK_MHZ=100`, synchronous `1:4` phase-locked with `clk_100`), plus `g2_audio_clkgen.v` (`12.288 MHz` / `11.290 MHz`) and auxiliary timers.
+  - `clk_50` (`50 MHz`): SoC / `m68040_core` / L1 Cache / AHB-Lite interconnect when `CPU_CORE=1` (synchronous `1:2` phase-locked with `100 MHz` DDR2), `50 MHz` DDR2 fallback (`DDR2_CLK_MHZ=50`), and video/ULPI reset sequencing.
+  - `clk_25` (`25 MHz`): SoC / legacy `TG68K.C` clock when `CPU_CORE=0` and `DDR2_CLK_MHZ=100` (synchronous `1:4` phase-locked with `clk_100`), plus `g2_audio_clkgen.v` (`12.288 MHz` / `11.290 MHz`) and auxiliary timers.
 - **`g2_clock_reset.v` (`PLL_BASE #1`, VCO = `600 MHz`):**
   - `clk_24` (`24.000 MHz`): exact `USB2514` hub clock via `ODDR2` on `uhub_clkin` (`W12`).
 - **`panomac_g2_top.v` (`DCM_SP u_dcm_ulpi`):** Zero-delay deskewed `60 MHz` ULPI PHY clock (`PHASE_SHIFT=8`, centering `USB_ULPI_IN` setup/hold margins with `>5 ns` `USB_ULPI_OUT` slack).
@@ -51,10 +52,11 @@ Two Micron `MT47H32M16NF-25E` (`512 Mbit` each) chips across Bank 3 (`DDR2A`, `D
 ## 4. CPU, Cache & 68040 Execution Plan
 
 - **64 KB 2-Way L1 Cache (`rtl/mac/mac_l1_cache.v`):** `2 ways x 2048 sets x 16 bytes` (`36 x RAMB16` of `268` available on G2C, `32-bit` CPU-side bus, `2-cycle` L1 hits, Critical-Word-First miss ack, `16 B` posted Write-Combining Buffer with `BL=4` burst writes, per-set DMA/CINV snoop invalidation `snoop_inv_index[10:0]`, full `flush_req`, and `wcb_drain_req`).
-- **Phase 1 CPU (`TG68K.C` + `m68k_bus16_to_32.v`):** `TG68K.C` attaches to the 32-bit L1 cache through a zero-wait adapter while extended in-place with 68040 instructions (`MOVEC` 040 regs, `CINV*`/`CPUSH*`, `MOVE16`, `PFLUSH*`/`PTEST`, 68040 exception stack frames, and 68040 Line-F `FSAVE`/`FRESTORE`), and `.PanoFPU`/`PanoMath` 68040 frame updates.
+- **Clean-Room Native 32-bit MC68040 Core (`rtl/cpu/m68040_{core,decode,alu,muldiv,bf}.v`, `CPU_CORE=1`, default):** Drop-in 50 MHz pipelined native 32-bit CPU (`SYS_ID[28]=0x1000_0000`) connected directly to `mac_l1_cache.v`, with a registered 32→16 big-endian peripheral adapter (`rtl/mac/m68k_bus32_to_16.v`) for non-DDR2 I/O. Features a `1W/3R` `RAM32M` distributed-RAM register file (`regs[0:15]`), `8×16-bit` distributed-RAM instruction prefetch queue (`IFQ`), single 65-bit right-funnel ALU shifter (`m68040_alu.v`), 2-cycle `4× DSP48A1` multiplier + radix-2 divider (`m68040_muldiv.v`), 3-shifter bitfield unit (`m68040_bf.v`), registered `ST_WB2` writeback stage, full 68000/68020/68040 EA modes (including full-extension memory indirect), `MOVEC`/`MOVES`/`MOVE16`/`CINV*`/`CPUSH*`/`PFLUSH*`/`PTEST*`/`BF*`/`CAS`/`CAS2`/`CHK2`/`CMP2`/`PACK`/`UNPK`/`LINK.L`/`RTD`, Format `$0`/`$1`/`$2`/`$7` exception frames with banked `ISP`/`MSP`/`USP`, and direct integration with `mac_mmu68040` and `mac_fpu68040`.
+- **Legacy Fallback CPU (`TG68K.C` + `m68k_bus16_to_32.v`, `CPU_CORE=0`):** Retained as a build-time option at `25 MHz`, extended with 68040 opcodes (`MOVEC` 040 regs, `CINV*`/`CPUSH*`, `MOVE16`, `PFLUSH*`/`PTEST`, 68040 exception stack frames, and 68040 Line-F `FSAVE`/`FRESTORE`).
 - **Hardware 68040 MMU (`rtl/mac/mac_mmu68040.v`, `HW_MMU=1`):** Pure MC68040 table-walking MMU sitting between `TG68K.C` and `mac_q800_mmu.v` (`SYS_ID[26]`), with `ITT0/1` & `DTT0/1` transparent translation, 32-entry 2-way set-associative ATC (`16 sets × 2 ways`, LRU, `0` extra BRAMs), 3-level `4 KB` / `8 KB` page table walk via `u_l1_cache` (`URP`/`SRP`, indirect descriptors, `U`/`M` writeback, `W`/`S`/invalid/walk-BERR faults), `PFLUSH*`, and `PTESTR/W` writing `MMUSR_040`. In `panomac_g2_soc.v`, PanoMac's custom board-control and 32 KB paged-RAMDisk window (`$50FF_xxxx` in 32-bit mode and `$00FF_xxxx` in 24-bit mode) bypasses translation as uncached I/O (`$50FF_xxxx`) so unpatched `quadra800.rom` and Slot Decl ROMs work cleanly without patching Apple's ROM page tables.
 - **Hardware 68040 FPU (`rtl/mac/mac_fpu68040.v`, `HW_FPU=1`):** Clean-room IEEE-754 extended-precision (`80`-bit `FP0..FP7`, `FPCR`, `FPSR`, `FPIAR`) MC68040 FPU attached to `TG68K.C` via a registered coprocessor bus/regfile handshake (`SYS_ID[27]=0x0800_0000`, sharing `mac_mmu68040` and `mac_l1_cache`), with full 68020/68040 EA decoding, `.B/.W/.L/.S/.D/.X` codecs, `8× DSP48A1` 3-cycle multiplier, 33-cycle radix-4 div/sqrt, 5-cycle add/sub/cmp, 4-stage IEEE rounder, `FMOVECR`/`FMOVEM`/`FSAVE`/`FRESTORE`/conditionals, IEEE exception traps, and `$4130` Unimplemented Instruction Stack Frames for Apple's ROM 68040 FPSP. When `HW_FPU=1`, `fw/slotD_fpu/fpu_drvr.c` preserves Vector 11 instead of installing the Line-F emulator.
-- **Stretch Goal (M5d):** Drop-in clean-room pipelined native 32-bit 68040 CPU directly onto the 32-bit L1 port targeting `50 MHz` (reusing `mac_mmu68040` and `mac_fpu68040`).
+- **Blitter YUV Pipeline (`rtl/video/mac_blitter.v`):** `OP_YUV2RGB` uses a 1-stage registered product pipeline (`yuv_step` 0→1→2) so all 4 DSP48A1 multipliers run in parallel and meet `50.000 MHz` (`20.000 ns`) timing cleanly on both `g2b` and `g2c`.
 
 ---
 

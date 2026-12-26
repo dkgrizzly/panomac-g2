@@ -11,7 +11,8 @@ module panomac_g2_top #(
     parameter integer DUAL_HEAD     = 0,
     parameter integer DDR2_CLK_MHZ  = 100, // 100 or 50
     parameter integer HW_MMU        = 1,   // 1=Hardware MC68040 table-walking MMU
-    parameter integer HW_FPU        = 1    // 1=Hardware MC68040 extended-precision FPU
+    parameter integer HW_FPU        = 1,   // 1=Hardware MC68040 extended-precision FPU
+    parameter integer CPU_CORE      = 1    // 0=TG68KdotC_Kernel (25 MHz), 1=Clean-room m68040_core (50 MHz)
 ) (
     input  wire        osc_clk,     // 125 MHz from Marvell 88E1119R CLK125 (Y13)
     input  wire        button,      // Active-low Pano button
@@ -166,9 +167,6 @@ module panomac_g2_top #(
     end
     wire ulpi_pll_rst = (ulpi_pll_hold != 17'd100000);
 
-    wire clk_soc = (DDR2_CLK_MHZ == 50) ? clk_50 : clk_25;
-    localparam integer SOC_CPU_MHZ = (DDR2_CLK_MHZ == 50) ? 50 : 25;
-
     wire ulpi_clk_ibuf, ulpi_clk0_raw, ulpi_clk_60g, ulpi_dcm_locked_unused;
     IBUFG u_ibufg_ulpi (.I(ulpi_clk), .O(ulpi_clk_ibuf));
     DCM_SP #(
@@ -234,6 +232,20 @@ module panomac_g2_top #(
         .Q(audio_mclk), .C0(audio_mclk_bufg), .C1(~audio_mclk_bufg), .CE(1'b1), .D0(1'b1), .D1(1'b0), .R(1'b0), .S(1'b0)
     );
 `endif
+
+    // SoC clock domain: 50 MHz synchronous (1:2 w/ DDR2) for CPU_CORE=1 or DDR2_CLK_MHZ=50
+    wire clk_soc = ((DDR2_CLK_MHZ == 50) || (CPU_CORE != 0)) ? clk_50 : clk_25;
+    localparam integer SOC_CPU_MHZ = ((DDR2_CLK_MHZ == 50) || (CPU_CORE != 0)) ? 50 : 25;
+
+    // Local 2-FF reset synchronizer on clk_soc to reduce cross-domain fanout at 50 MHz
+    (* MAX_FANOUT = 32 *) reg [1:0] rst_soc_sync = 2'b00;
+    always @(posedge clk_soc or negedge rst_n) begin
+        if (!rst_n)
+            rst_soc_sync <= 2'b00;
+        else
+            rst_soc_sync <= {rst_soc_sync[0], 1'b1};
+    end
+    wire rst_soc_n = rst_soc_sync[1];
 
     // Dual-Bank 128 MB DDR2 Controller
     wire        mem_init_done, mem_req, mem_we, mem_burst, mem_rvalid, mem_ready;
@@ -308,10 +320,11 @@ module panomac_g2_top #(
         .DUAL_HEAD     (DUAL_HEAD),
         .ETH_MODE      (ETH_MODE),
         .HW_MMU        (HW_MMU),
-        .HW_FPU        (HW_FPU)
+        .HW_FPU        (HW_FPU),
+        .CPU_CORE      (CPU_CORE)
     ) u_soc (
         .clk_50              (clk_soc),
-        .rst_n               (rst_n),
+        .rst_n               (rst_soc_n),
         .clk_24              (clk_24),
         .rst_n_24            (rst_n),
         .pix_clk             (pix_clk),

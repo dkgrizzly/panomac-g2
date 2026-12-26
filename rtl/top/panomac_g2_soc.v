@@ -19,7 +19,8 @@ module panomac_g2_soc #(
     parameter integer DUAL_HEAD     = 0,
     parameter integer ETH_MODE      = 0, // 0=SONIC stub, 1=NuBus .ENET
     parameter integer HW_MMU        = 1, // 1=Hardware MC68040 table-walking MMU
-    parameter integer HW_FPU        = 1  // 1=Hardware MC68040 extended-precision FPU
+    parameter integer HW_FPU        = 1, // 1=Hardware MC68040 extended-precision FPU
+    parameter integer CPU_CORE      = 1  // 0=TG68KdotC_Kernel (25 MHz), 1=Clean-room m68040_core (50 MHz)
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -302,7 +303,7 @@ module panomac_g2_soc #(
     assign dbg_sys_scratch = reg_sys_scratch;
 
     // -------------------------------------------------------------------------
-    // 68040-Extended TG68KdotC_Kernel
+    // CPU Core Selection: 0=TG68KdotC_Kernel (legacy), 1=Clean-room m68040_core
     // -------------------------------------------------------------------------
     wire [31:0] cpu_addr;
     wire [15:0] cpu_wdata;
@@ -334,6 +335,19 @@ module panomac_g2_soc #(
     wire        mmusr_040_we;
     wire [31:0] mmusr_040_in;
 
+    // 68040 Native 32-bit Core Bus (CPU_CORE != 0)
+    wire        cpu32_req;
+    wire        cpu32_write;
+    wire [31:0] cpu32_addr;
+    wire [1:0]  cpu32_size;
+    wire [3:0]  cpu32_strb;
+    wire [31:0] cpu32_wdata;
+    wire [2:0]  cpu32_fc;
+    wire        cpu32_ack;
+    wire [31:0] cpu32_rdata;
+    wire        cpu32_berr;
+    wire [31:0] cpu32_dbg_pc;
+
     // 68040 Hardware FPU Coprocessor wires (M5c)
     wire        hw_fpu_active;
     wire        hw_fpu_start;
@@ -341,6 +355,9 @@ module panomac_g2_soc #(
     wire [31:0] hw_fpu_inst_pc;
     wire        hw_fpu_svmode;
     wire [31:0] hw_fpu_reg_rdata;
+    wire        hw_fpu_clkena_in;
+    wire [15:0] hw_fpu_data_in;
+    wire        hw_fpu_berr_in;
     wire        hw_fpu_done;
     wire [31:0] hw_fpu_next_pc;
     wire        hw_fpu_trap_en;
@@ -362,6 +379,17 @@ module panomac_g2_soc #(
     wire [15:0] cpu_rdata_raw;
     wire        cpu_berr;
 
+    // Peripheral 16-bit side (direct for TG68K, via m68k_bus32_to_16 for m68040_core)
+    wire        periph_valid;
+    wire        periph_write;
+    wire [31:0] periph_addr;
+    wire        periph_we_hi;
+    wire        periph_we_lo;
+    wire [15:0] periph_wdata;
+    wire        periph_longword;
+    wire        periph_ack;
+    wire [15:0] periph_rdata;
+
     wire        via1_irq;
     wire        via2_irq;
     wire        asc_irq;
@@ -382,7 +410,7 @@ module panomac_g2_soc #(
     assign dbg_sonic_irq = sonic_irq;
     assign dbg_eth_irq   = eth_irq;
 
-    assign dbg_pc            = cpu_addr;
+    assign dbg_pc            = (CPU_CORE != 0) ? cpu32_dbg_pc : cpu_addr;
     assign dbg_addr          = cpu_addr;
     assign dbg_busstate      = cpu_busstate;
     assign dbg_berr          = cpu_berr;
@@ -401,83 +429,171 @@ module panomac_g2_soc #(
     assign dbg_cpu_nwr       = cpu_nwr;
     assign dbg_dafb_depth    = dafb_depth;
 
+    generate
+    if (CPU_CORE == 0) begin : gen_cpu_tg68k
 `ifdef SIMULATION
-    TG68KdotC_Kernel u_tg68k (
+        TG68KdotC_Kernel u_tg68k (
 `else
-    TG68KdotC_Kernel #(
-        .SR_Read       (1),
-        .VBR_Stackframe(1),
-        .extAddr_Mode  (1),
-        .MUL_Mode      (1),
-        .DIV_Mode      (1),
-        .BitField      (1),
-        .BarrelShifter (1),
-        .MUL_Hardware  (1)
-    ) u_tg68k (
+        TG68KdotC_Kernel #(
+            .SR_Read       (1),
+            .VBR_Stackframe(1),
+            .extAddr_Mode  (1),
+            .MUL_Mode      (1),
+            .DIV_Mode      (1),
+            .BitField      (1),
+            .BarrelShifter (1),
+            .MUL_Hardware  (1)
+        ) u_tg68k (
 `endif
-        .clk              (clk_50),
-        .nReset           (rst_n),
-        .clkena_in        (cpu_clkena),
-        .data_in          (cpu_rdata_raw),
-        .IPL              (cpu_ipl),
-        .IPL_autovector   (1'b1),
-        .berr             (cpu_berr),
-        .CPU              (2'b11),
-        .pmmu_stub_en     (reg_pmmu_stub_en),
-        .cpu_040_en       (1'b1),
-        .hw_mmu_en        (HW_MMU != 0),
-        .mmusr_040_we     (mmusr_040_we),
-        .mmusr_040_in     (mmusr_040_in),
-        .hw_fpu_en        (HW_FPU != 0),
-        .fpu_done         (hw_fpu_done),
-        .fpu_next_pc      (hw_fpu_next_pc),
-        .fpu_trap_en      (hw_fpu_trap_en),
-        .fpu_trap_fmt2    (hw_fpu_trap_fmt2),
-        .fpu_trap_vec     (hw_fpu_trap_vec),
-        .fpu_trap_ea      (hw_fpu_trap_ea),
-        .fpu_busstate     (hw_fpu_busstate),
-        .fpu_bus_addr     (hw_fpu_bus_addr),
-        .fpu_bus_wdata    (hw_fpu_bus_wdata),
-        .fpu_bus_nuds     (hw_fpu_bus_nuds),
-        .fpu_bus_nlds     (hw_fpu_bus_nlds),
-        .fpu_reg_ridx     (hw_fpu_reg_ridx),
-        .fpu_reg_we       (hw_fpu_reg_we),
-        .fpu_reg_widx     (hw_fpu_reg_widx),
-        .fpu_reg_wdata    (hw_fpu_reg_wdata),
-        .addr_out         (cpu_addr),
-        .data_write       (cpu_wdata),
-        .nWr              (cpu_nwr),
-        .nUDS             (cpu_nuds),
-        .nLDS             (cpu_nlds),
-        .busstate         (cpu_busstate),
-        .longword         (cpu_longword),
-        .nResetOut        (cpu_nreset_out),
-        .FC               (cpu_fc),
-        .clr_berr         (cpu_clr_berr),
-        .skipFetch        (cpu_skip_fetch),
-        .regin_out        (cpu_regin),
-        .CACR_out         (cpu_cacr),
-        .VBR_out          (cpu_vbr),
-        .pmmu_op          (cpu_pmmu_op),
-        .c040_cache_op    (c040_cache_op),
-        .c040_cache_scope (c040_cache_scope),
-        .c040_cache_addr  (c040_cache_addr),
-        .tc_040_out       (tc_040_out),
-        .urp_040_out      (urp_040_out),
-        .srp_040_out      (srp_040_out),
-        .itt0_040_out     (itt0_040_out),
-        .itt1_040_out     (itt1_040_out),
-        .dtt0_040_out     (dtt0_040_out),
-        .dtt1_040_out     (dtt1_040_out),
-        .dfc_out          (dfc_out),
-        .c040_mmu_op      (c040_mmu_op),
-        .fpu_active       (hw_fpu_active),
-        .fpu_start        (hw_fpu_start),
-        .fpu_opcode       (hw_fpu_opcode),
-        .fpu_inst_pc      (hw_fpu_inst_pc),
-        .fpu_svmode       (hw_fpu_svmode),
-        .fpu_reg_rdata    (hw_fpu_reg_rdata)
-    );
+            .clk              (clk_50),
+            .nReset           (rst_n),
+            .clkena_in        (cpu_clkena),
+            .data_in          (cpu_rdata_raw),
+            .IPL              (cpu_ipl),
+            .IPL_autovector   (1'b1),
+            .berr             (cpu_berr),
+            .CPU              (2'b11),
+            .pmmu_stub_en     (reg_pmmu_stub_en),
+            .cpu_040_en       (1'b1),
+            .hw_mmu_en        (HW_MMU != 0),
+            .mmusr_040_we     (mmusr_040_we),
+            .mmusr_040_in     (mmusr_040_in),
+            .hw_fpu_en        (HW_FPU != 0),
+            .fpu_done         (hw_fpu_done),
+            .fpu_next_pc      (hw_fpu_next_pc),
+            .fpu_trap_en      (hw_fpu_trap_en),
+            .fpu_trap_fmt2    (hw_fpu_trap_fmt2),
+            .fpu_trap_vec     (hw_fpu_trap_vec),
+            .fpu_trap_ea      (hw_fpu_trap_ea),
+            .fpu_busstate     (hw_fpu_busstate),
+            .fpu_bus_addr     (hw_fpu_bus_addr),
+            .fpu_bus_wdata    (hw_fpu_bus_wdata),
+            .fpu_bus_nuds     (hw_fpu_bus_nuds),
+            .fpu_bus_nlds     (hw_fpu_bus_nlds),
+            .fpu_reg_ridx     (hw_fpu_reg_ridx),
+            .fpu_reg_we       (hw_fpu_reg_we),
+            .fpu_reg_widx     (hw_fpu_reg_widx),
+            .fpu_reg_wdata    (hw_fpu_reg_wdata),
+            .addr_out         (cpu_addr),
+            .data_write       (cpu_wdata),
+            .nWr              (cpu_nwr),
+            .nUDS             (cpu_nuds),
+            .nLDS             (cpu_nlds),
+            .busstate         (cpu_busstate),
+            .longword         (cpu_longword),
+            .nResetOut        (cpu_nreset_out),
+            .FC               (cpu_fc),
+            .clr_berr         (cpu_clr_berr),
+            .skipFetch        (cpu_skip_fetch),
+            .regin_out        (cpu_regin),
+            .CACR_out         (cpu_cacr),
+            .VBR_out          (cpu_vbr),
+            .pmmu_op          (cpu_pmmu_op),
+            .c040_cache_op    (c040_cache_op),
+            .c040_cache_scope (c040_cache_scope),
+            .c040_cache_addr  (c040_cache_addr),
+            .tc_040_out       (tc_040_out),
+            .urp_040_out      (urp_040_out),
+            .srp_040_out      (srp_040_out),
+            .itt0_040_out     (itt0_040_out),
+            .itt1_040_out     (itt1_040_out),
+            .dtt0_040_out     (dtt0_040_out),
+            .dtt1_040_out     (dtt1_040_out),
+            .dfc_out          (dfc_out),
+            .c040_mmu_op      (c040_mmu_op),
+            .fpu_active       (hw_fpu_active),
+            .fpu_start        (hw_fpu_start),
+            .fpu_opcode       (hw_fpu_opcode),
+            .fpu_inst_pc      (hw_fpu_inst_pc),
+            .fpu_svmode       (hw_fpu_svmode),
+            .fpu_reg_rdata    (hw_fpu_reg_rdata)
+        );
+        assign hw_fpu_clkena_in = cpu_clkena;
+        assign hw_fpu_data_in   = cpu_rdata_raw;
+        assign hw_fpu_berr_in   = cpu_berr;
+        assign cpu32_req        = 1'b0;
+        assign cpu32_write      = 1'b0;
+        assign cpu32_addr       = 32'd0;
+        assign cpu32_size       = 2'd0;
+        assign cpu32_strb       = 4'd0;
+        assign cpu32_wdata      = 32'd0;
+        assign cpu32_fc         = 3'd0;
+        assign cpu32_dbg_pc     = 32'd0;
+    end else begin : gen_cpu_m68040
+        m68040_core u_cpu (
+            .clk              (clk_50),
+            .nReset           (rst_n),
+            .bus_req          (cpu32_req),
+            .bus_write        (cpu32_write),
+            .bus_addr         (cpu32_addr),
+            .bus_size         (cpu32_size),
+            .bus_strb         (cpu32_strb),
+            .bus_wdata        (cpu32_wdata),
+            .bus_fc           (cpu32_fc),
+            .bus_ack          (cpu32_ack),
+            .bus_rdata        (cpu32_rdata),
+            .bus_berr         (cpu32_berr),
+            .IPL              (cpu_ipl),
+            .nResetOut        (cpu_nreset_out),
+            .pmmu_stub_en     (reg_pmmu_stub_en),
+            .pmmu_op          (cpu_pmmu_op),
+            .CACR_out         (cpu_cacr),
+            .VBR_out          (cpu_vbr),
+            .dbg_pc           (cpu32_dbg_pc),
+            .c040_cache_op    (c040_cache_op),
+            .c040_cache_scope (c040_cache_scope),
+            .c040_cache_addr  (c040_cache_addr),
+            .hw_mmu_en        (HW_MMU != 0),
+            .tc_040_out       (tc_040_out),
+            .urp_040_out      (urp_040_out),
+            .srp_040_out      (srp_040_out),
+            .itt0_040_out     (itt0_040_out),
+            .itt1_040_out     (itt1_040_out),
+            .dtt0_040_out     (dtt0_040_out),
+            .dtt1_040_out     (dtt1_040_out),
+            .dfc_out          (dfc_out),
+            .c040_mmu_op      (c040_mmu_op),
+            .mmusr_040_we     (mmusr_040_we),
+            .mmusr_040_in     (mmusr_040_in),
+            .hw_fpu_en        (HW_FPU != 0),
+            .fpu_active       (hw_fpu_active),
+            .fpu_start        (hw_fpu_start),
+            .fpu_opcode       (hw_fpu_opcode),
+            .fpu_inst_pc      (hw_fpu_inst_pc),
+            .fpu_svmode       (hw_fpu_svmode),
+            .fpu_clkena_out   (hw_fpu_clkena_in),
+            .fpu_data_out     (hw_fpu_data_in),
+            .fpu_berr_out     (hw_fpu_berr_in),
+            .fpu_done         (hw_fpu_done),
+            .fpu_next_pc      (hw_fpu_next_pc),
+            .fpu_trap_en      (hw_fpu_trap_en),
+            .fpu_trap_fmt2    (hw_fpu_trap_fmt2),
+            .fpu_trap_vec     (hw_fpu_trap_vec),
+            .fpu_trap_ea      (hw_fpu_trap_ea),
+            .fpu_busstate     (hw_fpu_busstate),
+            .fpu_bus_addr     (hw_fpu_bus_addr),
+            .fpu_bus_wdata    (hw_fpu_bus_wdata),
+            .fpu_bus_nuds     (hw_fpu_bus_nuds),
+            .fpu_bus_nlds     (hw_fpu_bus_nlds),
+            .fpu_reg_ridx     (hw_fpu_reg_ridx),
+            .fpu_reg_rdata    (hw_fpu_reg_rdata),
+            .fpu_reg_we       (hw_fpu_reg_we),
+            .fpu_reg_widx     (hw_fpu_reg_widx),
+            .fpu_reg_wdata    (hw_fpu_reg_wdata)
+        );
+        assign cpu_addr       = cpu32_addr;
+        assign cpu_wdata      = (cpu32_strb[3:2] != 2'b00) ? cpu32_wdata[31:16] : cpu32_wdata[15:0];
+        assign cpu_nwr        = ~cpu32_write;
+        assign cpu_nuds       = (cpu32_strb[3:2] != 2'b00) ? ~cpu32_strb[3] : ~cpu32_strb[1];
+        assign cpu_nlds       = (cpu32_strb[3:2] != 2'b00) ? ~cpu32_strb[2] : ~cpu32_strb[0];
+        assign cpu_busstate   = cpu32_req ? (cpu32_write ? 2'b11 : ((cpu32_fc == 3'b010 || cpu32_fc == 3'b110) ? 2'b00 : 2'b10)) : 2'b01;
+        assign cpu_longword   = (cpu32_size == 2'b10);
+        assign cpu_fc         = cpu32_fc;
+        assign cpu_clr_berr   = 1'b0;
+        assign cpu_skip_fetch = 1'b0;
+        assign cpu_regin      = 32'd0;
+    end
+    endgenerate
 
     // -------------------------------------------------------------------------
     // Hardware MC68040 IEEE-754 Extended-Precision FPU (M5c)
@@ -497,9 +613,9 @@ module panomac_g2_soc #(
         .fpu_trap_fmt2 (hw_fpu_trap_fmt2),
         .fpu_trap_vec  (hw_fpu_trap_vec),
         .fpu_trap_ea   (hw_fpu_trap_ea),
-        .clkena_in     (cpu_clkena),
-        .data_in       (cpu_rdata_raw),
-        .berr          (cpu_berr),
+        .clkena_in     (hw_fpu_clkena_in),
+        .data_in       (hw_fpu_data_in),
+        .berr          (hw_fpu_berr_in),
         .fpu_busstate  (hw_fpu_busstate),
         .fpu_bus_addr  (hw_fpu_bus_addr),
         .fpu_bus_wdata (hw_fpu_bus_wdata),
@@ -564,7 +680,7 @@ module panomac_g2_soc #(
         .req_write        (is_write),
         .req_addr         (cpu_addr),
         .req_fc           (cpu_fc),
-        .cpu_clkena       (cpu_clkena),
+        .cpu_clkena       ((CPU_CORE != 0) ? (cpu32_ack || cpu32_berr) : cpu_clkena),
         .phys_addr        (mmu_phys_addr),
         .mmu_ready        (mmu_ready_raw),
         .mmu_busy         (mmu_busy),
@@ -697,9 +813,9 @@ module panomac_g2_soc #(
             boot_rom_word    <= 32'd0;
         end else if (boot_rom_pending) begin
             boot_rom_pending <= 1'b0;
-        end else if (bus_active_phys && sel_boot_rom) begin
-            boot_rom_word    <= boot_rom[phys_addr[11:2]];
-            boot_rom_half    <= phys_addr[1];
+        end else if (periph_valid && sel_boot_rom) begin
+            boot_rom_word    <= boot_rom[periph_addr[11:2]];
+            boot_rom_half    <= periph_addr[1];
             boot_rom_pending <= 1'b1;
         end
     end
@@ -716,21 +832,21 @@ module panomac_g2_soc #(
     reg [7:0] boot_sram_rdata_lo = 8'd0;
     reg       boot_sram_pending  = 1'b0;
 
-    wire boot_sram_go = bus_active_phys && sel_boot_sram && !boot_sram_pending;
+    wire boot_sram_go = periph_valid && sel_boot_sram && !boot_sram_pending;
 
     always @(posedge clk_50) begin
         if (boot_sram_go) begin
-            if (we_hi)
-                boot_sram_hi[phys_addr[10:1]] <= cpu_wdata[15:8];
-            boot_sram_rdata_hi <= boot_sram_hi[phys_addr[10:1]];
+            if (periph_we_hi)
+                boot_sram_hi[periph_addr[10:1]] <= periph_wdata[15:8];
+            boot_sram_rdata_hi <= boot_sram_hi[periph_addr[10:1]];
         end
     end
 
     always @(posedge clk_50) begin
         if (boot_sram_go) begin
-            if (we_lo)
-                boot_sram_lo[phys_addr[10:1]] <= cpu_wdata[7:0];
-            boot_sram_rdata_lo <= boot_sram_lo[phys_addr[10:1]];
+            if (periph_we_lo)
+                boot_sram_lo[periph_addr[10:1]] <= periph_wdata[7:0];
+            boot_sram_rdata_lo <= boot_sram_lo[periph_addr[10:1]];
         end
     end
 
@@ -827,27 +943,86 @@ module panomac_g2_soc #(
     wire                  l1_mux_cache_en = l1_walk_sel ? reg_cache_en : (ddr2_cacheable && !mmu_ci);
     assign mmu_walk_ack = l1_walk_sel && l1_ack;
 
-    m68k_bus16_to_32 #(
-        .MEM_ADDR_W (MEM_ADDR_W)
-    ) u_bus16_to_32 (
-        .cpu_valid (bus_active_phys && sel_ddr2 && !mmu_walk_req),
-        .cpu_write (is_write),
-        .cpu_addr  (ddr2_addr[MEM_ADDR_W-1:1]),
-        .cpu_uds_n (cpu_nuds),
-        .cpu_lds_n (cpu_nlds),
-        .cpu_wdata (cpu_wdata),
-        .cpu_is_wp (ddr2_is_wp),
-        .cpu_ack   (ddr2_cpu_ack),
-        .cpu_rdata (ddr2_cpu_rdata),
-        .l1_valid  (l1_valid),
-        .l1_write  (l1_write),
-        .l1_addr   (l1_addr),
-        .l1_wstrb  (l1_wstrb),
-        .l1_wdata  (l1_wdata),
-        .l1_is_wp  (l1_is_wp),
-        .l1_ack    (l1_ack && !l1_walk_sel),
-        .l1_rdata  (l1_rdata)
-    );
+    wire ddr2_cpu32_ack;
+    wire p32_ack;
+    wire [31:0] p32_rdata;
+
+    generate
+    if (CPU_CORE == 0) begin : gen_bus_tg68k
+        m68k_bus16_to_32 #(
+            .MEM_ADDR_W (MEM_ADDR_W)
+        ) u_bus16_to_32 (
+            .cpu_valid (bus_active_phys && sel_ddr2 && !mmu_walk_req),
+            .cpu_write (is_write),
+            .cpu_addr  (ddr2_addr[MEM_ADDR_W-1:1]),
+            .cpu_uds_n (cpu_nuds),
+            .cpu_lds_n (cpu_nlds),
+            .cpu_wdata (cpu_wdata),
+            .cpu_is_wp (ddr2_is_wp),
+            .cpu_ack   (ddr2_cpu_ack),
+            .cpu_rdata (ddr2_cpu_rdata),
+            .l1_valid  (l1_valid),
+            .l1_write  (l1_write),
+            .l1_addr   (l1_addr),
+            .l1_wstrb  (l1_wstrb),
+            .l1_wdata  (l1_wdata),
+            .l1_is_wp  (l1_is_wp),
+            .l1_ack    (l1_ack && !l1_walk_sel),
+            .l1_rdata  (l1_rdata)
+        );
+        assign periph_valid    = bus_active_phys;
+        assign periph_write    = is_write;
+        assign periph_addr     = phys_addr;
+        assign periph_we_hi    = we_hi;
+        assign periph_we_lo    = we_lo;
+        assign periph_wdata    = cpu_wdata;
+        assign periph_longword = cpu_longword;
+        assign ddr2_cpu32_ack  = 1'b0;
+        assign p32_ack         = 1'b0;
+        assign p32_rdata       = 32'd0;
+    end else begin : gen_bus_m68040
+        // Direct native 32-bit L1 cache connection (bypasses m68k_bus16_to_32)
+        assign l1_valid       = bus_active_phys && sel_ddr2 && !mmu_walk_req;
+        assign l1_write       = cpu32_write;
+        assign l1_addr        = ddr2_addr[MEM_ADDR_W-1:2];
+        assign l1_wstrb       = cpu32_write ? cpu32_strb : 4'b0000;
+        assign l1_wdata       = cpu32_wdata;
+        assign l1_is_wp       = ddr2_is_wp;
+        assign ddr2_cpu32_ack = l1_ack && !l1_walk_sel;
+        assign ddr2_cpu_ack   = 1'b0;
+        assign ddr2_cpu_rdata = 16'd0;
+
+        wire p16_valid_w, p16_write_w, p16_nuds_w, p16_nlds_w;
+        wire [31:0] p16_addr_w;
+        wire [15:0] p16_wdata_w;
+        m68k_bus32_to_16 u_bus32_to_16 (
+            .clk       (clk_50),
+            .rst_n     (rst_n),
+            .req_valid (bus_active_phys && !sel_ddr2 && !sel_fault),
+            .req_write (cpu32_write),
+            .req_addr  (phys_addr),
+            .req_strb  (cpu32_strb),
+            .req_wdata (cpu32_wdata),
+            .req_ack   (p32_ack),
+            .req_rdata (p32_rdata),
+            .p16_valid (p16_valid_w),
+            .p16_write (p16_write_w),
+            .p16_addr  (p16_addr_w),
+            .p16_nuds  (p16_nuds_w),
+            .p16_nlds  (p16_nlds_w),
+            .p16_wdata (p16_wdata_w),
+            .p16_ack   (periph_ack),
+            .p16_rdata (periph_rdata)
+        );
+        assign periph_valid    = p16_valid_w;
+        assign periph_write    = p16_write_w;
+        assign periph_addr     = p16_addr_w;
+        assign periph_we_hi    = p16_write_w && !p16_nuds_w;
+        assign periph_we_lo    = p16_write_w && !p16_nlds_w;
+        assign periph_wdata    = p16_wdata_w;
+        assign periph_longword = 1'b0;
+    end
+    endgenerate
 
     mac_l1_cache #(
         .MEM_ADDR_W (MEM_ADDR_W)
@@ -1049,7 +1224,8 @@ module panomac_g2_soc #(
                                    ((ETH_MODE  != 0) ? 32'h0100_0000 : 32'd0) |
                                    ((DUAL_HEAD != 0) ? 32'h0200_0000 : 32'd0) |
                                    ((HW_MMU    != 0) ? 32'h0400_0000 : 32'd0) |
-                                   ((HW_FPU    != 0) ? 32'h0800_0000 : 32'd0); // PanoMac G2 M5c ID
+                                   ((HW_FPU    != 0) ? 32'h0800_0000 : 32'd0) |
+                                   ((CPU_CORE  != 0) ? 32'h1000_0000 : 32'd0); // PanoMac G2 M5d ID
             4'd3:    sys_rd_word = reg_sys_scratch;
             4'd4:    sys_rd_word = {15'd0, pram_dirty, 8'd0, reg_pram_addr};
             4'd5:    sys_rd_word = {24'd0, pram_mmio_rdata};
@@ -1103,98 +1279,106 @@ module panomac_g2_soc #(
             pram_mmio_we     <= 1'b0;
             pram_clear_dirty <= 1'b0;
             sys_ack          <= 1'b0;
-            if (!reg_boot_overlay && bus_active_phys && sel_ddr2 && ddr2_cpu_ack && is_write &&
-                !cpu_nuds && (phys_addr[23:1] == 23'h000659) &&
-                (!reg_mmu_32bit || (phys_addr[31:24] == 8'h00))) begin
-                reg_mmu_32bit <= (cpu_wdata[15:8] != 8'h00);
+            if (CPU_CORE != 0) begin
+                if (!reg_boot_overlay && bus_active_phys && sel_ddr2 && ddr2_cpu32_ack && cpu32_write &&
+                    (phys_addr[23:2] == 22'h00032C) && cpu32_strb[1] &&
+                    (!reg_mmu_32bit || (phys_addr[31:24] == 8'h00))) begin
+                    reg_mmu_32bit <= (cpu32_wdata[15:8] != 8'h00);
+                end
+            end else begin
+                if (!reg_boot_overlay && bus_active_phys && sel_ddr2 && ddr2_cpu_ack && is_write &&
+                    !cpu_nuds && (phys_addr[23:1] == 23'h000659) &&
+                    (!reg_mmu_32bit || (phys_addr[31:24] == 8'h00))) begin
+                    reg_mmu_32bit <= (cpu_wdata[15:8] != 8'h00);
+                end
             end
-            if (bus_active_phys && sel_sys_any && !sys_ack) begin
+            if (periph_valid && sel_sys_any && !sys_ack) begin
                 sys_ack   <= 1'b1;
-                sys_rdata <= phys_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
-                if (is_write) begin
-                    case (phys_addr[5:2])
+                sys_rdata <= periph_addr[1] ? sys_rd_word[15:0] : sys_rd_word[31:16];
+                if (periph_write) begin
+                    case (periph_addr[5:2])
                         4'd0: begin
-                            if (phys_addr[1]) begin
-                                if (we_lo) begin
-                                    reg_boot_overlay <= cpu_wdata[0];
-                                    reg_rom_overlay  <= cpu_wdata[1];
-                                    reg_rom_wp       <= cpu_wdata[2];
-                                    reg_cache_en     <= cpu_wdata[4];
-                                    reg_flush_pulse  <= cpu_wdata[5];
+                            if (periph_addr[1]) begin
+                                if (periph_we_lo) begin
+                                    reg_boot_overlay <= periph_wdata[0];
+                                    reg_rom_overlay  <= periph_wdata[1];
+                                    reg_rom_wp       <= periph_wdata[2];
+                                    reg_cache_en     <= periph_wdata[4];
+                                    reg_flush_pulse  <= periph_wdata[5];
                                 end
-                                if (we_hi) begin
-                                    reg_rd_tap       <= cpu_wdata[10:8];
-                                    reg_slot_en[5:1] <= cpu_wdata[15:11];
+                                if (periph_we_hi) begin
+                                    reg_rd_tap       <= periph_wdata[10:8];
+                                    reg_slot_en[5:1] <= periph_wdata[15:11];
                                 end
-                            end else if (we_hi) begin
-                                reg_pmmu_stub_en <= cpu_wdata[15];
+                            end else if (periph_we_hi) begin
+                                reg_pmmu_stub_en <= periph_wdata[15];
                             end
                         end
                         4'd3: begin
-                            if (phys_addr[1]) begin
-                                if (we_hi) reg_sys_scratch[15:8]  <= cpu_wdata[15:8];
-                                if (we_lo) reg_sys_scratch[7:0]   <= cpu_wdata[7:0];
+                            if (periph_addr[1]) begin
+                                if (periph_we_hi) reg_sys_scratch[15:8]  <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_sys_scratch[7:0]   <= periph_wdata[7:0];
                             end else begin
-                                if (we_hi) reg_sys_scratch[31:24] <= cpu_wdata[15:8];
-                                if (we_lo) reg_sys_scratch[23:16] <= cpu_wdata[7:0];
+                                if (periph_we_hi) reg_sys_scratch[31:24] <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_sys_scratch[23:16] <= periph_wdata[7:0];
                             end
                         end
                         4'd4: begin
-                            if (phys_addr[1] && we_lo)
-                                reg_pram_addr <= cpu_wdata[7:0];
-                            if (!phys_addr[1] && we_lo && cpu_wdata[0])
+                            if (periph_addr[1] && periph_we_lo)
+                                reg_pram_addr <= periph_wdata[7:0];
+                            if (!periph_addr[1] && periph_we_lo && periph_wdata[0])
                                 pram_clear_dirty <= 1'b1;
                         end
                         4'd5: begin
-                            if (phys_addr[1] && we_lo) begin
-                                pram_mmio_wdata <= cpu_wdata[7:0];
+                            if (periph_addr[1] && periph_we_lo) begin
+                                pram_mmio_wdata <= periph_wdata[7:0];
                                 pram_mmio_we    <= 1'b1;
                             end
                         end
                         4'd8: begin
-                            if (phys_addr[1]) begin
-                                if (we_hi) reg_romdisk_blocks[15:8]  <= cpu_wdata[15:8];
-                                if (we_lo) reg_romdisk_blocks[7:0]   <= cpu_wdata[7:0];
+                            if (periph_addr[1]) begin
+                                if (periph_we_hi) reg_romdisk_blocks[15:8]  <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_romdisk_blocks[7:0]   <= periph_wdata[7:0];
                             end else begin
-                                if (we_hi) reg_romdisk_blocks[31:24] <= cpu_wdata[15:8];
-                                if (we_lo) reg_romdisk_blocks[23:16] <= cpu_wdata[7:0];
+                                if (periph_we_hi) reg_romdisk_blocks[31:24] <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_romdisk_blocks[23:16] <= periph_wdata[7:0];
                             end
                         end
                         4'd9: begin
-                            if (phys_addr[1]) begin
-                                if (we_hi) reg_rd_page[11:8] <= cpu_wdata[11:8];
-                                if (we_lo) reg_rd_page[7:0]  <= cpu_wdata[7:0];
+                            if (periph_addr[1]) begin
+                                if (periph_we_hi) reg_rd_page[11:8] <= periph_wdata[11:8];
+                                if (periph_we_lo) reg_rd_page[7:0]  <= periph_wdata[7:0];
                             end
                         end
                         4'd10: begin
-                            if (phys_addr[1] && we_lo) begin
-                                reg_cold_on_reset <= cpu_wdata[1];
-                                if (cpu_wdata[2])
+                            if (periph_addr[1] && periph_we_lo) begin
+                                reg_cold_on_reset <= periph_wdata[1];
+                                if (periph_wdata[2])
                                     reg_adb_pwr_trig <= 1'b1;
                             end
                         end
                         4'd11: begin
-                            if (phys_addr[1] && we_lo) begin
-                                vga_scl_oe_n <= cpu_wdata[0];
-                                vga_sda_oe_n <= cpu_wdata[1];
-                                enc_scl_oe_n <= cpu_wdata[2];
-                                enc_sda_oe_n <= cpu_wdata[3];
+                            if (periph_addr[1] && periph_we_lo) begin
+                                vga_scl_oe_n <= periph_wdata[0];
+                                vga_sda_oe_n <= periph_wdata[1];
+                                enc_scl_oe_n <= periph_wdata[2];
+                                enc_sda_oe_n <= periph_wdata[3];
                             end
                         end
                         4'd12: begin
-                            if (phys_addr[1]) begin
-                                if (we_hi) reg_mac_addr[47:40] <= cpu_wdata[15:8];
-                                if (we_lo) reg_mac_addr[39:32] <= cpu_wdata[7:0];
+                            if (periph_addr[1]) begin
+                                if (periph_we_hi) reg_mac_addr[47:40] <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_mac_addr[39:32] <= periph_wdata[7:0];
                                 reg_mac_set <= 1'b1;
                             end
                         end
                         4'd13: begin
-                            if (phys_addr[1]) begin
-                                if (we_hi) reg_mac_addr[15:8]  <= cpu_wdata[15:8];
-                                if (we_lo) reg_mac_addr[7:0]   <= cpu_wdata[7:0];
+                            if (periph_addr[1]) begin
+                                if (periph_we_hi) reg_mac_addr[15:8]  <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_mac_addr[7:0]   <= periph_wdata[7:0];
                             end else begin
-                                if (we_hi) reg_mac_addr[31:24] <= cpu_wdata[15:8];
-                                if (we_lo) reg_mac_addr[23:16] <= cpu_wdata[7:0];
+                                if (periph_we_hi) reg_mac_addr[31:24] <= periph_wdata[15:8];
+                                if (periph_we_lo) reg_mac_addr[23:16] <= periph_wdata[7:0];
                             end
                             reg_mac_set <= 1'b1;
                         end
@@ -1286,10 +1470,10 @@ module panomac_g2_soc #(
     m68k_ahb_bridge u_ahb_bridge (
         .clk       (clk_50),
         .rst_n     (rst_n),
-        .req_valid (bus_active_phys && sel_ahb),
-        .req_write (is_write),
-        .req_addr  (phys_addr),
-        .req_wdata (cpu_wdata),
+        .req_valid (periph_valid && sel_ahb),
+        .req_write (periph_write),
+        .req_addr  (periph_addr),
+        .req_wdata (periph_wdata),
         .req_ack   (ahb_ack),
         .req_rdata (ahb_rdata),
         .hsel      (ahb_hsel),
@@ -1583,13 +1767,13 @@ module panomac_g2_soc #(
             ) u_sonic (
                 .clk           (clk_50),
                 .rst_n         (rst_n),
-                .req_valid     (bus_active_phys && sel_sonic),
-                .req_write     (is_write),
-                .addr          (phys_addr[7:0]),
-                .cpu_longword  (cpu_longword),
-                .we_hi         (we_hi),
-                .we_lo         (we_lo),
-                .wdata         (cpu_wdata),
+                .req_valid     (periph_valid && sel_sonic),
+                .req_write     (periph_write),
+                .addr          (periph_addr[7:0]),
+                .cpu_longword  (periph_longword),
+                .we_hi         (periph_we_hi),
+                .we_lo         (periph_we_lo),
+                .wdata         (periph_wdata),
                 .req_ack       (sonic_ack),
                 .rdata         (sonic_rdata),
                 .sonic_irq     (sonic_irq),
@@ -1690,12 +1874,12 @@ module panomac_g2_soc #(
         .clk_50         (clk_50),
         .rst_n          (rst_n),
         .pix_clk        (pix_clk),
-        .req_valid      (bus_active_phys && sel_dafb),
-        .req_write      (is_write),
-        .addr           (phys_addr[11:0]),
-        .we_hi          (we_hi),
-        .we_lo          (we_lo),
-        .wdata          (cpu_wdata),
+        .req_valid      (periph_valid && sel_dafb),
+        .req_write      (periph_write),
+        .addr           (periph_addr[11:0]),
+        .we_hi          (periph_we_hi),
+        .we_lo          (periph_we_lo),
+        .wdata          (periph_wdata),
         .req_ack        (dafb_ack),
         .rdata          (dafb_rdata),
         .sc_hsel        (ahb_sel_scvid_dafb),
@@ -1834,12 +2018,12 @@ module panomac_g2_soc #(
     ) u_via1 (
         .clk          (clk_50),
         .rst_n        (rst_n),
-        .req_valid    (bus_active_phys && sel_via1),
-        .req_write    (is_write),
-        .addr         (phys_addr[12:0]),
-        .we_hi        (we_hi),
-        .we_lo        (we_lo),
-        .wdata        (cpu_wdata),
+        .req_valid    (periph_valid && sel_via1),
+        .req_write    (periph_write),
+        .addr         (periph_addr[12:0]),
+        .we_hi        (periph_we_hi),
+        .we_lo        (periph_we_lo),
+        .wdata        (periph_wdata),
         .req_ack      (via1_ack),
         .rdata        (via1_rdata),
         .rtc_enb_n    (rtc_enb_n),
@@ -1873,12 +2057,12 @@ module panomac_g2_soc #(
     ) u_via2 (
         .clk        (clk_50),
         .rst_n      (rst_n),
-        .req_valid  (bus_active_phys && sel_via2),
-        .req_write  (is_write),
-        .addr       (phys_addr[12:0]),
-        .we_hi      (we_hi),
-        .we_lo      (we_lo),
-        .wdata      (cpu_wdata),
+        .req_valid  (periph_valid && sel_via2),
+        .req_write  (periph_write),
+        .addr       (periph_addr[12:0]),
+        .we_hi      (periph_we_hi),
+        .we_lo      (periph_we_lo),
+        .wdata      (periph_wdata),
         .req_ack    (via2_ack),
         .rdata      (via2_rdata),
         .slot_irq_n ({~dafb_vbl_irq, ~usb_irq, 1'b1, ~((DUAL_HEAD != 0) && sc_vbl_irq), ~((ETH_MODE != 0) && eth_irq), 1'b1, 1'b1}),
@@ -1898,12 +2082,12 @@ module panomac_g2_soc #(
         .rst_n_25        (rst_n),
         .clk_24          (clk_24),
         .rst_n_24        (rst_n_24),
-        .req_valid       (bus_active_phys && sel_asc),
-        .req_write       (is_write),
-        .addr            (phys_addr[11:0]),
-        .we_hi           (we_hi),
-        .we_lo           (we_lo),
-        .wdata           (cpu_wdata),
+        .req_valid       (periph_valid && sel_asc),
+        .req_write       (periph_write),
+        .addr            (periph_addr[11:0]),
+        .we_hi           (periph_we_hi),
+        .we_lo           (periph_we_lo),
+        .wdata           (periph_wdata),
         .req_ack         (asc_ack),
         .rdata           (asc_rdata),
         .asc_irq         (asc_irq),
@@ -1926,8 +2110,8 @@ module panomac_g2_soc #(
     ) u_io_stubs (
         .clk          (clk_50),
         .rst_n        (rst_n),
-        .req_valid    (bus_active_phys && sel_any_stub),
-        .req_write    (is_write),
+        .req_valid    (periph_valid && sel_any_stub),
+        .req_write    (periph_write),
         .sel_djmemc   (sel_djmemc),
         .sel_iosb     (sel_iosb),
         .sel_eth_prom (sel_eth_prom),
@@ -1935,10 +2119,10 @@ module panomac_g2_soc #(
         .sel_scc      (sel_scc),
         .sel_esp      (sel_esp),
         .sel_swim2    (sel_swim2),
-        .addr         (phys_addr[23:0]),
-        .we_hi        (we_hi),
-        .we_lo        (we_lo),
-        .wdata        (cpu_wdata),
+        .addr         (periph_addr[23:0]),
+        .we_hi        (periph_we_hi),
+        .we_lo        (periph_we_lo),
+        .wdata        (periph_wdata),
         .req_ack      (stubs_ack),
         .rdata        (stubs_rdata),
         .mac_addr     (eff_mac_addr)
@@ -1962,10 +2146,10 @@ module panomac_g2_soc #(
         end else begin
             misc_ack <= 1'b0;
             berr_ack <= 1'b0;
-            if (bus_active_phys && sel_misc && !misc_ack) begin
+            if (periph_valid && sel_misc && !misc_ack) begin
                 misc_ack <= 1'b1;
                 if (sel_mach_id)
-                    misc_rdata <= phys_addr[1] ? 16'h2BAD : 16'hA55A;
+                    misc_rdata <= periph_addr[1] ? 16'h2BAD : 16'hA55A;
                 else
                     misc_rdata <= 16'h0000;
             end
@@ -1975,35 +2159,42 @@ module panomac_g2_soc #(
         end
     end
 
-    assign cpu_berr   = bus_active && mmu_ready && sel_fault;
-    assign cpu_clkena = mmu_busy ? 1'b0 :
-                        bus_idle ? 1'b1 :
-                        mmu_fault ? berr_ack :
-                        sel_boot_rom  ? boot_rom_ack  :
+    assign periph_ack = sel_boot_rom  ? boot_rom_ack  :
                         sel_boot_sram ? boot_sram_ack :
                         sel_sys_any   ? sys_ack       :
                         sel_ahb       ? ahb_ack       :
-                        sel_ddr2      ? ddr2_cpu_ack  :
                         sel_via1      ? via1_ack      :
                         sel_via2      ? via2_ack      :
                         sel_asc       ? asc_ack       :
                         sel_dafb      ? dafb_ack      :
                         ((ETH_MODE == 0) && sel_sonic) ? sonic_ack :
                         sel_any_stub  ? stubs_ack     :
-                        sel_misc      ? misc_ack      :
-                        sel_fault     ? berr_ack      : 1'b1;
+                        sel_misc      ? misc_ack      : 1'b1;
 
-    assign cpu_rdata_raw = sel_boot_rom  ? boot_rom_rdata :
-                           sel_boot_sram ? boot_sram_rdata :
-                           sel_sys_any   ? sys_rdata       :
-                           sel_ahb       ? ahb_rdata       :
-                           sel_ddr2      ? ddr2_cpu_rdata  :
-                           sel_via1      ? via1_rdata      :
-                           sel_via2      ? via2_rdata      :
-                           sel_asc       ? asc_rdata       :
-                           sel_dafb      ? dafb_rdata      :
-                           ((ETH_MODE == 0) && sel_sonic) ? sonic_rdata :
-                           sel_any_stub  ? stubs_rdata     :
-                           sel_misc      ? misc_rdata      : 16'h0000;
+    assign periph_rdata = sel_boot_rom  ? boot_rom_rdata :
+                          sel_boot_sram ? boot_sram_rdata :
+                          sel_sys_any   ? sys_rdata       :
+                          sel_ahb       ? ahb_rdata       :
+                          sel_via1      ? via1_rdata      :
+                          sel_via2      ? via2_rdata      :
+                          sel_asc       ? asc_rdata       :
+                          sel_dafb      ? dafb_rdata      :
+                          ((ETH_MODE == 0) && sel_sonic) ? sonic_rdata :
+                          sel_any_stub  ? stubs_rdata     :
+                          sel_misc      ? misc_rdata      : 16'h0000;
+
+    assign cpu32_ack   = (bus_active_phys && sel_ddr2) ? ddr2_cpu32_ack : p32_ack;
+    assign cpu32_rdata = (bus_active_phys && sel_ddr2) ? l1_rdata       : p32_rdata;
+    assign cpu32_berr  = berr_ack;
+
+    assign cpu_berr   = bus_active && mmu_ready && sel_fault;
+    assign cpu_clkena = mmu_busy ? 1'b0 :
+                        bus_idle ? 1'b1 :
+                        mmu_fault ? berr_ack :
+                        sel_ddr2  ? ddr2_cpu_ack :
+                        sel_fault ? berr_ack :
+                                    periph_ack;
+
+    assign cpu_rdata_raw = sel_ddr2 ? ddr2_cpu_rdata : periph_rdata;
 
 endmodule

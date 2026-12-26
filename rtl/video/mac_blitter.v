@@ -173,9 +173,14 @@ module mac_blitter #(
     reg        cached_src_valid    = 1'b0;
     reg [31:0] scale_word_acc      = 32'd0;
     reg [1:0]  pix_sub             = 2'd0;
-    reg        yuv_phase           = 1'b0;
+    reg [1:0]  yuv_step            = 2'd0;
     reg [31:0] yuv_word            = 32'd0;
     reg [15:0] yuv_pix0            = 16'd0;
+    reg signed [19:0] p_298c_r     = 20'sd0;
+    reg signed [19:0] p_409e_r     = 20'sd0;
+    reg signed [19:0] p_100d_r     = 20'sd0;
+    reg signed [19:0] p_208e_r     = 20'sd0;
+    reg signed [19:0] p_516d_r     = 20'sd0;
 
     // Burst Assembly & RMW Buffers (4 x 32-bit words)
     reg [31:0] b_src  [0:3];
@@ -441,10 +446,10 @@ module mac_blitter #(
         end
     end
 
-    // OP_YUV2RGB BT.601 Studio-Swing YUYV 4:2:2 -> RGB555 (4x MULT18X18SIO)
-    wire [7:0]  yuv_y_in = yuv_phase ? yuv_word[15:8]  : src_buf_q[31:24];
-    wire [7:0]  yuv_u_in = yuv_phase ? yuv_word[23:16] : src_buf_q[23:16];
-    wire [7:0]  yuv_v_in = yuv_phase ? yuv_word[7:0]   : src_buf_q[7:0];
+    // OP_YUV2RGB BT.601 Studio-Swing YUYV 4:2:2 -> RGB555 (4x MULT18X18SIO, 1-stage pipelined)
+    wire [7:0]  yuv_y_in = (yuv_step == 2'd1) ? yuv_word[15:8]  : src_buf_q[31:24];
+    wire [7:0]  yuv_u_in = (yuv_step == 2'd1) ? yuv_word[23:16] : src_buf_q[23:16];
+    wire [7:0]  yuv_v_in = (yuv_step == 2'd1) ? yuv_word[7:0]   : src_buf_q[7:0];
     wire [7:0]  yuv_c    = (yuv_y_in > 8'd16) ? (yuv_y_in - 8'd16) : 8'd0;
     wire signed [8:0] yuv_d = $signed({1'b0, yuv_u_in}) - 9'sd128;
     wire signed [8:0] yuv_e = $signed({1'b0, yuv_v_in}) - 9'sd128;
@@ -455,9 +460,9 @@ module mac_blitter #(
     (* mult_style = "block" *) wire signed [19:0] p_208e = yuv_e * 20'sd208;
     wire signed [19:0] p_516d = ({{11{yuv_d[8]}}, yuv_d} <<< 9) + ({{11{yuv_d[8]}}, yuv_d} <<< 2);
 
-    wire signed [19:0] yuv_r_raw = p_298c + p_409e + 20'sd128;
-    wire signed [19:0] yuv_g_raw = p_298c - p_100d - p_208e + 20'sd128;
-    wire signed [19:0] yuv_b_raw = p_298c + p_516d + 20'sd128;
+    wire signed [19:0] yuv_r_raw = p_298c_r + p_409e_r + 20'sd128;
+    wire signed [19:0] yuv_g_raw = p_298c_r - p_100d_r - p_208e_r + 20'sd128;
+    wire signed [19:0] yuv_b_raw = p_298c_r + p_516d_r + 20'sd128;
 
     function [4:0] clamp_rgb5;
         input signed [19:0] raw;
@@ -562,9 +567,14 @@ module mac_blitter #(
             cached_src_valid    <= 1'b0;
             scale_word_acc      <= 32'd0;
             pix_sub             <= 2'd0;
-            yuv_phase           <= 1'b0;
+            yuv_step            <= 2'd0;
             yuv_word            <= 32'd0;
             yuv_pix0            <= 16'd0;
+            p_298c_r            <= 20'sd0;
+            p_409e_r            <= 20'sd0;
+            p_100d_r            <= 20'sd0;
+            p_208e_r            <= 20'sd0;
+            p_516d_r            <= 20'sd0;
             b_need_rmw          <= 1'b0;
             b_any_active        <= 1'b0;
             inv_valid           <= 1'b0;
@@ -769,7 +779,7 @@ module mac_blitter #(
                         b_mask[3]      <= 32'd0;
                         pix_sub        <= 2'd0;
                         scale_word_acc <= 32'd0;
-                        yuv_phase      <= 1'b0;
+                        yuv_step       <= 2'd0;
                         if (cmd_op == OP_SCALE)
                             state <= ST_SCALE_RD;
                         else if (cmd_op == OP_YUV2RGB)
@@ -868,16 +878,28 @@ module mac_blitter #(
                         if (!lane_active_w) begin
                             b_mask[lane] <= 32'd0;
                             b_src[lane]  <= 32'd0;
-                            yuv_phase    <= 1'b0;
+                            yuv_step     <= 2'd0;
                             if (lane == 2'd3)
                                 state <= ST_BURST_DECIDE;
                             else
                                 lane <= lane + 2'd1;
-                        end else if (!yuv_phase) begin
-                            yuv_pix0   <= yuv_rgb555;
+                        end else if (yuv_step == 2'd0) begin
                             yuv_word   <= src_buf_q;
+                            p_298c_r   <= p_298c;
+                            p_409e_r   <= p_409e;
+                            p_100d_r   <= p_100d;
+                            p_208e_r   <= p_208e;
+                            p_516d_r   <= p_516d;
                             src_rd_idx <= src_rd_idx + 10'd1;
-                            yuv_phase  <= 1'b1;
+                            yuv_step   <= 2'd1;
+                        end else if (yuv_step == 2'd1) begin
+                            yuv_pix0 <= yuv_rgb555;
+                            p_298c_r <= p_298c;
+                            p_409e_r <= p_409e;
+                            p_100d_r <= p_100d;
+                            p_208e_r <= p_208e;
+                            p_516d_r <= p_516d;
+                            yuv_step <= 2'd2;
                         end else begin
                             b_mask[lane] <= edge_mask_w;
                             b_src[lane]  <= {yuv_pix0, yuv_rgb555};
@@ -887,7 +909,7 @@ module mac_blitter #(
                                 b_need_rmw <= 1'b1;
                             dst_widx  <= dst_widx + 10'd1;
                             dst_w_rem <= dst_w_rem - 10'd1;
-                            yuv_phase <= 1'b0;
+                            yuv_step  <= 2'd0;
                             if (lane == 2'd3)
                                 state <= ST_BURST_DECIDE;
                             else

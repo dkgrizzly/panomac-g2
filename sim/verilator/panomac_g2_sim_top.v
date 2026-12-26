@@ -10,7 +10,8 @@ module panomac_g2_sim_top #(
     parameter integer DUAL_HEAD     = 0,
     parameter integer ETH_MODE      = 0,
     parameter integer HW_MMU        = 1,
-    parameter integer HW_FPU        = 1
+    parameter integer HW_FPU        = 1,
+    parameter integer CPU_CORE      = 1
 ) (
     input  wire                  clk_50,
     input  wire                  rst_n,
@@ -180,12 +181,13 @@ module panomac_g2_sim_top #(
     panomac_g2_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
         .SIM_FAST_TICK (SIM_FAST_TICK),
-        .CPU_CLK_MHZ   (50),
+        .CPU_CLK_MHZ   ((CPU_CORE != 0) ? 50 : 25),
         .MEM_ADDR_W    (MEM_ADDR_W),
         .DUAL_HEAD     (DUAL_HEAD),
         .ETH_MODE      (ETH_MODE),
         .HW_MMU        (HW_MMU),
-        .HW_FPU        (HW_FPU)
+        .HW_FPU        (HW_FPU),
+        .CPU_CORE      (CPU_CORE)
     ) u_soc (
         .clk_50            (clk_50),
         .rst_n             (rst_n),
